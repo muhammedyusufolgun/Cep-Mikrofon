@@ -19,7 +19,7 @@ import java.util.List;
 
 public final class MainActivity extends Activity {
     private static final int BG = 0xfffafcfb, GREEN = 0xff159b61, INK = 0xff17241e;
-    private static final int ASK_MIC = 10, ASK_BT = 11;
+    private static final int ASK_MIC = 10, ASK_BT = 11, ASK_BROWSER_MIC = 12;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private AudioManager audio;
     private AudioEngine engine;
@@ -30,6 +30,8 @@ public final class MainActivity extends Activity {
     private String host = "", key = "";
     private boolean wifiMode, holding;
     private WifiAudio.Receiver receiver;
+    private BrowserAudioServer browser;
+    private String browserAddress = "";
     private String receiveCode = "";
     private final AudioDeviceCallback routeWatcher = new AudioDeviceCallback() {
         @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) {
@@ -153,7 +155,7 @@ public final class MainActivity extends Activity {
         return d.getProductName().toString();
     }
     private void restoreBluetooth() {
-        if (wifiMode || !bluetoothPermission()) return;
+        if (browser != null || wifiMode || !bluetoothPermission()) return;
         String remembered = prefs.getString("bt_name", "");
         if (remembered.isEmpty()) return;
         for (AudioDeviceInfo d : bluetoothOutputs())
@@ -161,7 +163,11 @@ public final class MainActivity extends Activity {
     }
     private void updateStatus() {
         if (targetLabel == null) return;
-        if (receiver != null) {
+        if (browser != null) {
+            targetLabel.setText(browser.connected() ? "Tarayıcı • eşleşti" : "Tarayıcı • bağlantı bekleniyor");
+            status.setText(holding ? "Canlı yayın" : "Konuşmak için basılı tut");
+            connection.setText("Tarayıcı bağlantısı");
+        } else if (receiver != null) {
             targetLabel.setText("Wi-Fi alıcı modu");
             status.setText("Ses bekleniyor");
             connection.setText("Alıcı bilgileri");
@@ -180,10 +186,12 @@ public final class MainActivity extends Activity {
     private void chooseConnection() {
         releasePress();
         if (receiver != null) { receiverInfo(); return; }
+        if (browser != null) { browserInfo(); return; }
         new AlertDialog.Builder(this).setTitle("Cihaz bağlantısı")
-            .setItems(new String[]{"Bluetooth hoparlör / kulaklık","Wi-Fi üzerinden cihaz tanımla","Wi-Fi alıcı modu"}, (d, which) -> {
-                if (which == 0) chooseBluetooth();
-                else if (which == 1) chooseWifi();
+            .setItems(new String[]{"Tarayıcı (bilgisayara kurulum gerekmez)","Bluetooth hoparlör / kulaklık","Wi-Fi üzerinden cihaz tanımla","Wi-Fi alıcı modu"}, (d, which) -> {
+                if (which == 0) startBrowser();
+                else if (which == 1) chooseBluetooth();
+                else if (which == 2) chooseWifi();
                 else startReceiver();
             }).setNegativeButton("Kapat", null).show();
     }
@@ -240,6 +248,49 @@ public final class MainActivity extends Activity {
         }));
         dialog.show();
     }
+    private byte[] readAsset(String name) throws java.io.IOException {
+        try (java.io.InputStream in = getAssets().open(name);
+             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+            byte[] bytes = new byte[4096]; int n;
+            while ((n=in.read(bytes))!=-1)out.write(bytes,0,n);
+            return out.toByteArray();
+        }
+    }
+    private void startBrowser() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, ASK_BROWSER_MIC); return;
+        }
+        String local = WifiAudio.address(this);
+        if (local == null) { toast("Önce Wi-Fi ağına bağlanın"); return; }
+        try {
+            browserAddress=local;
+            browser=new BrowserAudioServer(WifiAudio.parseAddress(local),readAsset("receiver.html"),readAsset("receiver.js"),
+                () -> runOnUiThread(() -> {
+                    if(browser!=null && !browser.connected() && holding)releasePress();
+                    updateStatus();
+                }));
+            wifiMode=false; selected=null; updateStatus(); browserInfo();
+        } catch(Exception e) { browser=null; browserAddress=""; updateStatus(); toast("Tarayıcı açılamadı: "+e.getMessage()); }
+    }
+    private void browserInfo() {
+        if(browser==null)return;
+        if(!browserAddress.equals(WifiAudio.address(this))) {
+            stopBrowser();toast("Wi-Fi adresi değişti. Tarayıcıyı yeniden açın.");return;
+        }
+        String data="Adres: "+browser.url()+"\nAlıcı kodu: "+browser.code();
+        new AlertDialog.Builder(this).setTitle("Tarayıcı alıcı")
+            .setMessage(data+"\n\nBilgisayarda Chrome/Edge ile adresi açın, kodu girin ve Bağlan ve sesi aç'a tıklayın. Aynı Wi-Fi ağında olun. Konferanslarda sekme ses paylaşımı kullanılabilir; sistem mikrofonu değildir. HTTP sayfası yalnız güvenilir yerel ağlar içindir.")
+            .setPositiveButton("Tamam",null)
+            .setNeutralButton("Kopyala",(d,w)->{
+                getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Cep Mikrofon tarayıcı",data));
+                toast("Tarayıcı bilgileri kopyalandı");
+            }).setNegativeButton("Tarayıcıyı kapat",(d,w)->stopBrowser()).show();
+    }
+    private void stopBrowser(){
+        BrowserAudioServer old=browser;browser=null;browserAddress="";
+        if(old!=null)old.close();
+        updateStatus();
+    }
     private void startReceiver() {
         if (WifiAudio.address(this) == null) { toast("Önce Wi-Fi ağına bağlanın"); return; }
         try {
@@ -268,7 +319,7 @@ public final class MainActivity extends Activity {
     }
 
     private final Runnable beginAudio = () -> {
-        if (holding && !engine.start(wifiMode ? null : selected, host, key)) {
+        if (holding && !engine.start(wifiMode ? null : selected, host, key, browser)) {
             releasePress(); toast("Ses çıkışı hazırlanıyor, tekrar basın");
         }
     };
@@ -278,7 +329,10 @@ public final class MainActivity extends Activity {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, ASK_MIC); return;
         }
-        if ((!wifiMode && selected == null) || (wifiMode && host.isEmpty())) {
+        if (browser != null) {
+            if(!browserAddress.equals(WifiAudio.address(this))){stopBrowser();toast("Wi-Fi adresi değişti");return;}
+            if(!browser.connected()){browserInfo();return;}
+        } else if ((!wifiMode && selected == null) || (wifiMode && host.isEmpty())) {
             chooseConnection(); return;
         }
         if (wifiMode && WifiAudio.address(this) == null) { toast("Wi-Fi bağlantısını kontrol edin"); return; }
@@ -303,16 +357,17 @@ public final class MainActivity extends Activity {
         }
         if (requestCode == ASK_BT) chooseBluetooth();
         if (requestCode == ASK_MIC) toast("Mikrofon hazır. Konuşmak için basılı tutun.");
+        if (requestCode == ASK_BROWSER_MIC) startBrowser();
     }
     @Override protected void onPause() {
-        releasePress(); stopReceiver(); super.onPause();
+        releasePress(); stopBrowser(); stopReceiver(); super.onPause();
     }
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (!hasFocus && holding) releasePress();
     }
     @Override protected void onDestroy() {
-        releasePress(); stopReceiver();
+        releasePress(); stopBrowser(); stopReceiver();
         audio.unregisterAudioDeviceCallback(routeWatcher);
         super.onDestroy();
     }

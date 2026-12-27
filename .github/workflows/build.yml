@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - 'app/**'
+      - 'browser/**'
+      - '.github/workflows/build.yml'
       - 'build.gradle'
       - 'settings.gradle'
       - 'gradle.properties'
@@ -19,6 +21,16 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Tarayıcı alıcıyı paketle ve test et
+        run: |
+          npm install --prefix browser --no-audit --no-fund
+          npm --prefix browser test
+          npm --prefix browser run build
+          javac -d /tmp/browser-test app/src/main/java/com/olgun/cepmikrofon/BrowserAudioServer.java browser/BrowserServerTest.java
+          java -cp /tmp/browser-test com.olgun.cepmikrofon.BrowserServerTest
       - name: Android SDK 35
         run: |
           SDKMANAGER="$(command -v sdkmanager || true)"
@@ -44,8 +56,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v1.0 >/dev/null 2>&1; then
-            gh release upload v1.0 dist/Cep-Mikrofon.apk --clobber
+          if gh release view v1.2 >/dev/null 2>&1; then
+            gh release upload v1.2 dist/Cep-Mikrofon.apk --clobber
           else
-            gh release create v1.0 dist/Cep-Mikrofon.apk --title "Cep Mikrofon 1.0" --notes "Android 8.0+ — Bluetooth / Wi-Fi bas-konuş."
+            gh release create v1.2 dist/Cep-Mikrofon.apk --title "Cep Mikrofon 1.2" --notes "Android 8.0+ — Bluetooth / Wi-Fi / bilgisayarda kurulum gerektirmeyen tarayıcı alıcı."
           fi

@@ -4,3 +4,6 @@ build/
 local.properties
 *.iml
 .idea/
+
+browser/node_modules/
+app/src/main/assets/receiver.js

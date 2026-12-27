@@ -37,3 +37,15 @@ Video konferans için:
 Windows alıcı 48 kHz/16 bit PCM paketlerini AES-GCM ile doğrular, yalnızca seçilmiş yerel arayüzde UDP 46581 dinler, kayıt tutmaz. Windows ses aygıtına mono sesi iki kanala çoğaltarak aktarır. Sanal sürücü, Windows donanımı, konferans yazılımının işlemeleri ve tamponlar ses kalitesini/gecikmeyi etkileyebilir. Bluetooth doğrudan konferans mikrofonu görevi görmez; PC bağlantısı Wi-Fi ile sağlanır.
 
 Android'in uygulamalar arası mikrofon girişinin yerine sanal ses aktarması normal APK ile desteklenmez. Windows alıcı için sanal mikrofon sürücüsü ayrı gereklidir; uygulama sürücü yüklemez. Android APK değişmedi.
+
+## Tarayıcı alıcı — bilgisayarda kurulum yok (Android v1.2)
+
+- Telefon ve bilgisayarı aynı güvenilir Wi-Fi/yerel ağa bağlayın.
+- Telefonda **Cihaz seç / Bağlantı → Tarayıcı (bilgisayara kurulum gerekmez)** seçin.
+- Telefonda çıkan HTTP adresini bilgisayarda Chrome/Edge ile açın; telefonda gösterilen 22 karakterli alıcı kodunu yazın ve **Bağlan ve sesi aç** düğmesine basın.
+- Telefonun mikrofon düğmesine basılı tutun. 48 kHz, 16 bit mono PCM tarayıcıda çalınır. Bırakınca gönderim kesilir.
+- Google Meet gibi destekleyen toplantı hizmetlerinde **Sekme paylaş → Cep Mikrofon sekmesi → Sekme sesini paylaş** ile diğer katılımcılara aktarılabilir. Bu, sistem düzeyinde sanal mikrofon değildir. Sürücüsüz bir tarayıcı sayfası başka uygulamalara mikrofon aygıtı tanımlayamaz; doğrudan mikrofon seçmek için önceki Windows alıcısı ve ayrı sanal ses sürücüsü gerekir.
+- Tarayıcı sayfası telefondan gelir; internet, harici sunucu, masaüstü programı veya tarayıcı uzantısı gerekmez. Eşleştirme kodu ağda gönderilmez, ses paketleri AES-GCM ile şifrelenir. HTTP sayfası güvenilir bir ağda kullanılmalıdır: etkin ağ saldırısına karşı HTTPS düzeyinde sayfa kimliği sağlamaz.
+- Telefon ekranı açık olmalıdır; uygulamadan çıkınca tarayıcı erişimi kapanır. Kod her yeni tarayıcı oturumu için değişir.
+
+Tarayıcı alıcı JavaScript'i (yerel, çevrim dışı APK varlığı) için önce `npm install --prefix browser --no-audit --no-fund`, `npm --prefix browser test`, `npm --prefix browser run build`, ardından Android derleme komutunu çalıştırın. Actions hem tarayıcı şifreleme testini hem Java WebSocket protokolünü doğrular.
