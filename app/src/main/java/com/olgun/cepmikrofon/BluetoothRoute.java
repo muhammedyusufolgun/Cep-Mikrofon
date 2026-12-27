@@ -16,6 +16,11 @@ final class BluetoothRoute {
     static String address(AudioDeviceInfo d) {
         return Build.VERSION.SDK_INT >= 28 ? d.getAddress() : "";
     }
+    static boolean verified(AudioDeviceInfo expected, AudioDeviceInfo actual) {
+        return supported(expected) && supported(actual) &&
+                RouteIdentity.verified(expected.getType(), expected.getId(), address(expected),
+                        actual.getType(), actual.getId(), address(actual));
+    }
     static boolean matches(AudioDeviceInfo expected, AudioDeviceInfo actual) {
         return supported(expected) && supported(actual) &&
                 (RouteIdentity.matches(expected.getType(), address(expected), name(expected),

@@ -18,7 +18,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 public final class MainActivity extends Activity {
-    private static final int BG = 0xfffafcfb, GREEN = 0xff159b61, INK = 0xff17241e;
+    private static final int BG = 0xfffafcfb, GREEN = 0xff159b61;
     private static final int ASK_MIC = 10, ASK_BT = 11, ASK_BT_SELECT = 12;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private AudioManager audio;
@@ -27,18 +27,14 @@ public final class MainActivity extends Activity {
     private TextView targetLabel, status, signature, connection;
     private android.content.SharedPreferences prefs;
     private AudioDeviceInfo selected;
-    private String host = "", key = "";
-    private boolean wifiMode, holding, transmitting;
+    private boolean holding, transmitting;
     private long pressId;
-    private WifiAudio.Receiver receiver;
-    private String receiveCode = "";
     private final AudioDeviceCallback routeWatcher = new AudioDeviceCallback() {
         @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) { refreshBluetooth(); }
         @Override public void onAudioDevicesAdded(AudioDeviceInfo[] added) { refreshBluetooth(); }
     };
 
     private void refreshBluetooth() {
-        if (wifiMode || receiver != null) return;
         boolean hadRoute = selected != null;
         restoreBluetooth();
         if (hadRoute && selected == null && holding) {
@@ -56,9 +52,8 @@ public final class MainActivity extends Activity {
         audio = getSystemService(AudioManager.class);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         prefs = getSharedPreferences("cep_mikrofon", MODE_PRIVATE);
-        wifiMode = prefs.getBoolean("wifi_mode", false);
-        host = prefs.getString("host", "");
-        key = prefs.getString("key", "");
+        // Remove obsolete connection settings without discarding a saved Bluetooth device.
+        prefs.edit().remove("wifi_mode").remove("host").remove("key").apply();
         engine = new AudioEngine(this, new AudioEngine.Callback() {
             @Override public void ready(long id) { runOnUiThread(() -> {
                 if (holding && id == pressId) {
@@ -133,7 +128,7 @@ public final class MainActivity extends Activity {
         connection = label("Cihaz Seç / Bağlantı",15,GREEN,true);
         connection.setBackground(round(0xfff2f9f5,12,0xffcfe6d7));
         connection.setClickable(true); connection.setFocusable(true);
-        connection.setOnClickListener(v -> chooseConnection());
+        connection.setOnClickListener(v -> { releasePress(); chooseBluetooth(); });
         LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-1,dp(47)); cp.topMargin=dp(6);
         root.addView(connection,cp);
         setContentView(root);
@@ -155,14 +150,14 @@ public final class MainActivity extends Activity {
 
     private void rememberBluetooth(AudioDeviceInfo d) {
         selected = d;
-        wifiMode = false;
-        prefs.edit().putBoolean("wifi_mode", false).putString("bt_name", deviceName(d))
+        prefs.edit().putString("bt_name", deviceName(d))
                 .putString("bt_address", BluetoothRoute.address(d)).putInt("bt_type", d.getType()).apply();
     }
 
     private void restoreBluetooth() {
+        AudioDeviceInfo previous = selected;
         selected = null;
-        if (wifiMode || !bluetoothPermission()) return;
+        if (!bluetoothPermission()) return;
         String remembered = prefs.getString("bt_name", "");
         String address = prefs.getString("bt_address", "");
         int type = prefs.getInt("bt_type", 0);
@@ -174,6 +169,15 @@ public final class MainActivity extends Activity {
             if (type != 0 && type != d.getType()) continue;
             String actual = BluetoothRoute.address(d);
             if (RouteIdentity.known(address) && RouteIdentity.known(actual) && address.equalsIgnoreCase(actual)) {
+                selected = d; return;
+            }
+        }
+        // Keep the explicitly selected current audio port when addresses are unavailable.
+        if (previous != null) for (AudioDeviceInfo d : outputs) {
+            if (d.getId() == previous.getId() &&
+                    RouteIdentity.verified(previous.getType(), previous.getId(), BluetoothRoute.address(previous),
+                            d.getType(), d.getId(), BluetoothRoute.address(d)) &&
+                    RouteIdentity.matches(type,address,remembered,d.getType(),BluetoothRoute.address(d),deviceName(d))) {
                 selected = d; return;
             }
         }
@@ -190,40 +194,17 @@ public final class MainActivity extends Activity {
     }
     private void updateStatus() {
         if (targetLabel == null) return;
-        if (receiver != null) {
-            targetLabel.setVisibility(View.VISIBLE);
-            String ip = WifiAudio.address(this);
-            targetLabel.setText((receiver.paired() ? "Wi-Fi alıcı • eşleşti" : "Wi-Fi alıcı modu") +
-                    (ip == null ? "" : " · " + ip));
-            status.setText("Ses bekleniyor");
-            connection.setText("Alıcı bilgileri");
-            mic.active = false; mic.invalidate();
-        } else {
-            String remembered = prefs.getString("bt_name", "");
-            String target = wifiMode && !host.isEmpty() ?
-                (WifiAudio.address(this) == null ? "Wi-Fi bağlantısı bekleniyor · " : "Wi-Fi eşleşti · ") + host :
-                selected != null ? "Bluetooth medya çıkışı · " + deviceName(selected) :
-                !wifiMode && !remembered.isEmpty() ? "Bluetooth medya bekleniyor · " + remembered : "";
-            targetLabel.setText(target);
-            targetLabel.setVisibility(target.isEmpty() ? View.GONE : View.VISIBLE);
-            status.setText(holding ? (transmitting ? "Canlı yayın" : "Ses bağlantısı hazırlanıyor…") : "Konuşmak için basılı tut");
-            connection.setText("Cihaz Seç / Bağlantı");
-        }
+        String remembered = prefs.getString("bt_name", "");
+        String target = selected != null ? "Bluetooth · " + deviceName(selected) :
+                !remembered.isEmpty() ? "Bağlantı bekleniyor · " + remembered : "";
+        targetLabel.setText(target);
+        targetLabel.setVisibility(target.isEmpty() ? View.GONE : View.VISIBLE);
+        status.setText(holding ? (transmitting ? "Canlı yayın" : "Ses bağlantısı hazırlanıyor…") : "Konuşmak için basılı tut");
     }
     private void toast(String text) {
         Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
     }
 
-    private void chooseConnection() {
-        releasePress();
-        if (receiver != null) { receiverInfo(); return; }
-        new AlertDialog.Builder(this).setTitle("Cihaz bağlantısı")
-            .setItems(new String[]{"Bluetooth Hoparlör / Kulaklık","Wi-Fi cihaz tanımla","Wi-Fi alıcı modu"}, (d, which) -> {
-                if (which == 0) chooseBluetooth();
-                else if (which == 1) chooseWifi();
-                else if (which == 2) startReceiver();
-            }).setNegativeButton("Kapat", null).show();
-    }
     private void chooseBluetooth() {
         if (!bluetoothPermission()) {
             requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, ASK_BT_SELECT);
@@ -231,15 +212,15 @@ public final class MainActivity extends Activity {
         }
         List<AudioDeviceInfo> outputs = bluetoothOutputs();
         if (outputs.isEmpty()) {
-            new AlertDialog.Builder(this).setTitle("Bluetooth ses cihazı")
-              .setMessage("Aktif Bluetooth medya çıkışı bulunamadı. Eşleşme tek başına yeterli değildir. Android Bluetooth ayarlarında Medya sesi açık olmalı. Bilgisayar Bluetooth ses alıcısı (A2DP Sink) olarak çalışmalıdır. Medya bağlantısı kurulduğunda kayıtlı cihaz otomatik tanınır.")
+            new AlertDialog.Builder(this).setTitle("Bluetooth Hoparlör / Kulaklık")
+              .setMessage("Bağlı Bluetooth medya cihazı bulunamadı. Bluetooth ayarlarından cihazı eşleştirin ve Medya sesi bağlantısını açın.")
               .setPositiveButton("Bluetooth ayarları", (d,w) -> startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)))
               .setNegativeButton("Kapat", null).show();
             return;
         }
         String[] names = new String[outputs.size()];
         for (int i=0;i<names.length;i++) names[i]=deviceName(outputs.get(i));
-        new AlertDialog.Builder(this).setTitle("Bluetooth çıkışını seç")
+        new AlertDialog.Builder(this).setTitle("Bluetooth Hoparlör / Kulaklık")
             .setItems(names, (d,w) -> {
                 rememberBluetooth(outputs.get(w));
                 refreshBluetooth();
@@ -247,122 +228,36 @@ public final class MainActivity extends Activity {
             }).setNeutralButton("Bluetooth ayarları", (d,w) -> startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)))
             .setNegativeButton("Kapat", null).show();
     }
-    private void chooseWifi() {
-        String localIp = WifiAudio.address(this);
-        if(localIp==null){toast("Önce Wi-Fi ağına bağlanın");return;}
-        LinearLayout area=new LinearLayout(this);area.setOrientation(LinearLayout.VERTICAL);
-        area.setPadding(dp(24),dp(12),dp(24),0);
-        TextView ip=label("Bu telefon (verici) IP: " + localIp,14,INK,true);
-        area.addView(ip); 
-        TextView help=label("Alıcı cihazdaki 4 karakterli kodu girin. Aynı Wi-Fi ağında Cep Mikrofon alıcısı açık olmalı. Bu telefonda alıcı modu gerekmez.",14,INK,false);
-        help.setGravity(Gravity.START);area.addView(help);
-        EditText input=new EditText(this);input.setSingleLine(true);input.setHint("Örn. A7K2");
-        input.setTextSize(30);input.setGravity(Gravity.CENTER);
-        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.AllCaps(),new android.text.InputFilter.LengthFilter(4)});
-        area.addView(input);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Wi-Fi cihaz tanımla").setView(area)
-                .setPositiveButton("Eşleştir",null).setNegativeButton("İptal",null).create();
-        dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(b->{
-            final String pin;
-            try{pin=WifiPairing.normalize(input.getText().toString());}
-            catch(Exception invalid){input.setError("4 karakterli alıcı kodu girin");return;}
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
-            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
-            dialog.setCancelable(false);input.setEnabled(false);help.setText("Yerel ağda alıcı aranıyor ve güvenli eşleştirme yapılıyor…");
-            new Thread(()->{
-                try{
-                    String[] result=WifiAudio.pairByCode(this,pin);
-                    runOnUiThread(()->{
-                        if(isFinishing()||isDestroyed())return;
-                        host=result[0];key=result[1];wifiMode=true;selected=null;
-                        prefs.edit().putBoolean("wifi_mode",true).putString("host",host).putString("key",key).apply();
-                        updateStatus();dialog.dismiss();toast("Wi-Fi cihazı eşleşti");
-                    });
-                }catch(Exception e){
-                    runOnUiThread(()->{
-                        if(isFinishing()||isDestroyed())return;
-                        help.setText(e.getMessage()==null?"Eşleştirme başarısız":e.getMessage());
-                        input.setEnabled(true);dialog.setCancelable(true);
-                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
-                        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);
-                    });
-                }
-            },"CepMikrofon-PairSender").start();
-        }));dialog.show();
-    }
-    private void startReceiver() {
-        if (WifiAudio.address(this) == null) { toast("Önce Wi-Fi ağına bağlanın"); return; }
-        new AlertDialog.Builder(this).setTitle("Wi-Fi alıcı modu")
-            .setMessage("Yalnızca başka bir Android telefondan ses almak için kullanılır. Bu telefon ses gönderecekse alıcı modunu açmayın.")
-            .setPositiveButton("Alıcıyı aç", (d,w) -> openReceiver())
-            .setNegativeButton("İptal", null).show();
-    }
-    private void openReceiver() {
-        try {
-            receiveCode = WifiPairing.newCode();
-            receiver = new WifiAudio.Receiver(this, receiveCode, () -> runOnUiThread(() -> {
-                receiver = null; updateStatus(); toast("Wi-Fi alıcı bağlantısı durdu");
-            }));
-            receiver.start(); updateStatus(); receiverInfo();
-        } catch (Exception e) { receiver = null; toast("Wi-Fi alıcı açılamadı: " + e.getMessage()); }
-    }
-    private void receiverInfo() {
-        if(WifiAudio.address(this)==null){stopReceiver();toast("Wi-Fi bağlantısı kesildi");return;}
-        LinearLayout area=new LinearLayout(this);area.setOrientation(LinearLayout.VERTICAL);area.setPadding(dp(24),dp(12),dp(24),dp(10));
-        TextView code=label(receiveCode,38,INK,true);code.setLetterSpacing(.12f);area.addView(code,new LinearLayout.LayoutParams(-1,dp(70)));
-        TextView ip=label("Alıcı IP: " + WifiAudio.address(this),15,INK,true);
-        area.addView(ip,new LinearLayout.LayoutParams(-1,dp(36)));
-        TextView msg=label(receiver.paired()?"Bu alıcı eşleşti. Başka cihaz eşleştirmek için alıcıyı yeniden açın.":"Gönderen cihazda Wi-Fi cihaz tanımla bölümüne bu dört karakteri girin. Aynı Wi-Fi ağına bağlı olun.",14,INK,false);
-        area.addView(msg);
-        new AlertDialog.Builder(this).setTitle("Wi-Fi alıcı hazır").setView(area)
-            .setPositiveButton("Tamam",null)
-            .setNeutralButton("Kopyala",(d,w)->{
-                getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Cep Mikrofon alıcı kodu",receiveCode));
-                toast("Alıcı kodu kopyalandı");
-            }).setNegativeButton("Alıcıyı kapat",(d,w)->stopReceiver()).show();
-    }
-    private void stopReceiver() {
-        if (receiver != null) { receiver.close(); receiver = null; receiveCode = ""; }
-        updateStatus();
-    }
-
     private final Runnable beginAudio = () -> {
         if (!holding) return;
-        if (!wifiMode && selected == null) {
+        if (selected == null) {
             releasePress(); toast("Bluetooth medya bağlantısı bekleniyor"); return;
         }
-        if (!engine.start(wifiMode ? null : selected, host, key, pressId)) {
+        if (!engine.start(selected, pressId)) {
             releasePress(); toast("Ses çıkışı hazırlanıyor, tekrar basın");
         }
     };
     private void press() {
         if (holding) return;
-        if (receiver != null) { toast("Ses göndermek için Alıcı bilgileri bölümünden alıcıyı kapatın."); return; }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, ASK_MIC); return;
         }
-        if (!wifiMode) {
-            if (!bluetoothPermission()) {
-                requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, ASK_BT);
-                return;
-            }
-            restoreBluetooth();
-            if (selected == null && prefs.getString("bt_name", "").isEmpty()) {
-                List<AudioDeviceInfo> outputs = bluetoothOutputs();
-                if (outputs.size() == 1) rememberBluetooth(outputs.get(0));
-            }
-            updateStatus();
-            if (selected == null) {
-                toast(prefs.getString("bt_name", "").isEmpty() ?
-                        "Cihaz Seç / Bağlantı bölümünden aktif Bluetooth medya cihazını seçin." :
-                        "Kayıtlı cihaz bekleniyor. Bluetooth ayarlarında Medya sesi bağlantısını kontrol edin.");
-                return;
-            }
-        } else if (host.isEmpty() || key.isEmpty()) {
-            toast("Wi-Fi alıcısını Cihaz Seç / Bağlantı bölümünden eşleştirin."); return;
+        if (!bluetoothPermission()) {
+            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, ASK_BT);
+            return;
         }
-        if (wifiMode && WifiAudio.address(this) == null) { toast("Wi-Fi bağlantısını kontrol edin"); return; }
+        restoreBluetooth();
+        if (selected == null && prefs.getString("bt_name", "").isEmpty()) {
+            List<AudioDeviceInfo> outputs = bluetoothOutputs();
+            if (outputs.size() == 1) rememberBluetooth(outputs.get(0));
+        }
+        updateStatus();
+        if (selected == null) {
+            toast(prefs.getString("bt_name", "").isEmpty() ?
+                    "Cihaz Seç / Bağlantı bölümünden Bluetooth cihazını seçin." :
+                    "Kayıtlı cihaz bekleniyor. Bluetooth medya bağlantısını kontrol edin.");
+            return;
+        }
         holding = true; transmitting = false; pressId++;
         mic.active = false; mic.invalidate(); updateStatus();
         Vibrator vibrator = getSystemService(Vibrator.class);
@@ -393,14 +288,14 @@ public final class MainActivity extends Activity {
         updateStatus();
     }
     @Override protected void onPause() {
-        releasePress(); stopReceiver(); super.onPause();
+        releasePress(); super.onPause();
     }
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (!hasFocus && holding) releasePress();
     }
     @Override protected void onDestroy() {
-        releasePress(); stopReceiver();
+        releasePress();
         audio.unregisterAudioDeviceCallback(routeWatcher);
         super.onDestroy();
     }

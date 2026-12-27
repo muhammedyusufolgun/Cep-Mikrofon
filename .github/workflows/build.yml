@@ -33,16 +33,17 @@ jobs:
           gradle-version: '8.9'
       - name: Derle ve kontrol et
         run: gradle --no-daemon :app:assembleDebug :app:lintDebug
-      - name: Dört karakterli Wi-Fi eşleştirmeyi test et
-        run: |
-          BC="$(find "$HOME/.gradle/caches/modules-2/files-2.1/org.bouncycastle/bcprov-jdk18on/1.81" -name 'bcprov-jdk18on-1.81.jar' | head -1)"
-          test -n "$BC"
-          javac -cp "$BC" -d /tmp/wifi-pair-test app/src/main/java/com/olgun/cepmikrofon/WifiPairing.java tests/WifiPairingTest.java
-          java -cp "/tmp/wifi-pair-test:$BC" com.olgun.cepmikrofon.WifiPairingTest
       - name: Bluetooth cihaz kimliğini test et
         run: |
           javac -d /tmp/bt-route-test app/src/main/java/com/olgun/cepmikrofon/RouteIdentity.java tests/RouteIdentityTest.java
           java -cp /tmp/bt-route-test com.olgun.cepmikrofon.RouteIdentityTest
+      - name: APK yalnızca Bluetooth izinlerini kontrol et
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump permissions app/build/outputs/apk/debug/app-debug.apk > /tmp/cep-permissions.txt
+          cat /tmp/cep-permissions.txt
+          if grep -E 'android\.permission\.(INTERNET|ACCESS_NETWORK_STATE)' /tmp/cep-permissions.txt; then exit 1; fi
+          grep -q 'android.permission.BLUETOOTH_CONNECT' /tmp/cep-permissions.txt
+          grep -q 'android.permission.RECORD_AUDIO' /tmp/cep-permissions.txt
       - name: APK hazırla
         run: |
           mkdir -p dist
@@ -56,8 +57,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v1.5 >/dev/null 2>&1; then
-            gh release upload v1.5 dist/Cep-Mikrofon.apk --clobber
+          if gh release view v1.6 >/dev/null 2>&1; then
+            gh release upload v1.6 dist/Cep-Mikrofon.apk --clobber
           else
-            gh release create v1.5 dist/Cep-Mikrofon.apk --title "Cep Mikrofon 1.5" --notes "Android 8.0+ — Bluetooth medya bağlantısı otomatik tanıma, gerçek yayın durumu ve Wi-Fi IP bilgileri."
+            gh release create v1.6 dist/Cep-Mikrofon.apk --title "Cep Mikrofon 1.6" --notes "Android 8.0+ — Yalnızca Bluetooth hoparlör ve kulaklık, sade cihaz seçimi ve bas-konuş."
           fi
