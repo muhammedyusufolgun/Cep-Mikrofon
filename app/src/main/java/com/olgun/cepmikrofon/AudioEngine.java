@@ -34,9 +34,9 @@ final class AudioEngine {
         }
         return track;
     }
-    synchronized boolean start(AudioDeviceInfo device, String host, String key, BrowserAudioServer browser) {
+    synchronized boolean start(AudioDeviceInfo device, String host, String key) {
         if (current != null) return false;
-        Worker w = new Worker(device, host, key, browser);
+        Worker w = new Worker(device, host, key);
         current = w;
         new Thread(w, "CepMikrofon-Live").start();
         return true;
@@ -47,15 +47,12 @@ final class AudioEngine {
     private final class Worker implements Runnable {
         final AudioDeviceInfo device;
         final String host, key;
-        final BrowserAudioServer browser;
         volatile boolean running = true;
         private AudioTrack output;
-        private BrowserAudioServer.Session browserSession;
-        Worker(AudioDeviceInfo d, String h, String k, BrowserAudioServer b) { device = d; host = h; key = k; browser=b; }
+        Worker(AudioDeviceInfo d, String h, String k) { device = d; host = h; key = k; }
 
         synchronized void cancel() {
             running = false;
-            if(browserSession != null) browserSession.close();
             if (output != null) {
                 try { output.pause(); output.flush(); } catch (IllegalStateException ignored) {}
             }
@@ -84,12 +81,7 @@ final class AudioEngine {
                         mic.setPreferredDevice(input); break;
                     }
                 }
-                if (browser != null) {
-                    synchronized (this) {
-                        if (!running) return;
-                        browserSession = browser.session();
-                    }
-                } else if (device == null) wifi = new WifiAudio.Sender(context, host, key);
+                if (device == null) wifi = new WifiAudio.Sender(context, host, key);
                 else {
                     track = makeTrack(device);
                     synchronized (this) {
@@ -119,8 +111,7 @@ final class AudioEngine {
                     if (!running) break;
                     if (n < 0) throw new IllegalStateException("Mikrofon bağlantısı kesildi");
                     if (n != frame.length) continue;
-                    if (browserSession != null) browserSession.send(frame);
-                    else if (wifi != null) wifi.send(WifiAudio.SOUND, frame);
+                    if (wifi != null) wifi.send(WifiAudio.SOUND, frame);
                     else {
                         AudioDeviceInfo routed = track.getRoutedDevice();
                         if (routed == null || routed.getId() != device.getId())
@@ -138,7 +129,6 @@ final class AudioEngine {
                 }
                 if (wifi != null) wifi.close();
                 synchronized (this) {
-                    if(browserSession != null){ browserSession.close(); browserSession=null; }
                     if (track != null) {
                         try { track.pause(); track.flush(); } catch (IllegalStateException ignored) {}
                         track.release();

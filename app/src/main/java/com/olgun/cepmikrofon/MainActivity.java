@@ -16,12 +16,10 @@ import android.view.*;
 import android.widget.*;
 import java.util.ArrayList;
 import java.util.List;
-import com.google.zxing.integration.android.IntentIntegrator;
-import com.google.zxing.integration.android.IntentResult;
 
 public final class MainActivity extends Activity {
     private static final int BG = 0xfffafcfb, GREEN = 0xff159b61, INK = 0xff17241e;
-    private static final int ASK_MIC = 10, ASK_BT = 11, ASK_BROWSER_MIC = 12;
+    private static final int ASK_MIC = 10, ASK_BT = 11;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private AudioManager audio;
     private AudioEngine engine;
@@ -30,10 +28,8 @@ public final class MainActivity extends Activity {
     private android.content.SharedPreferences prefs;
     private AudioDeviceInfo selected;
     private String host = "", key = "";
-    private boolean wifiMode, holding, scanningBrowser;
+    private boolean wifiMode, holding;
     private WifiAudio.Receiver receiver;
-    private BrowserAudioServer browser;
-    private String browserAddress = "";
     private String receiveCode = "";
     private final AudioDeviceCallback routeWatcher = new AudioDeviceCallback() {
         @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) {
@@ -123,10 +119,11 @@ public final class MainActivity extends Activity {
         signature = label("Muhammed Yusuf OLGUN",15,0xffc5cbc7,false);
         root.addView(signature,new LinearLayout.LayoutParams(-1,dp(25)));
         root.addView(new View(this),new LinearLayout.LayoutParams(1,0,1));
-        targetLabel = label("Cihaz seçilmedi",14,0xff45534d,false);
+        targetLabel = label("",14,0xff45534d,false);
+        targetLabel.setVisibility(View.GONE);
         targetLabel.setSingleLine(true); targetLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
         root.addView(targetLabel,new LinearLayout.LayoutParams(-1,dp(25)));
-        connection = label("Cihaz seç / Bağlantı",15,GREEN,true);
+        connection = label("Cihaz Seç / Bağlantı",15,GREEN,true);
         connection.setBackground(round(0xfff2f9f5,12,0xffcfe6d7));
         connection.setClickable(true); connection.setFocusable(true);
         connection.setOnClickListener(v -> chooseConnection());
@@ -157,7 +154,7 @@ public final class MainActivity extends Activity {
         return d.getProductName().toString();
     }
     private void restoreBluetooth() {
-        if (browser != null || wifiMode || !bluetoothPermission()) return;
+        if (wifiMode || !bluetoothPermission()) return;
         String remembered = prefs.getString("bt_name", "");
         if (remembered.isEmpty()) return;
         for (AudioDeviceInfo d : bluetoothOutputs())
@@ -165,20 +162,19 @@ public final class MainActivity extends Activity {
     }
     private void updateStatus() {
         if (targetLabel == null) return;
-        if (browser != null) {
-            targetLabel.setText(browser.connected() ? "Tarayıcı • eşleşti" : "Tarayıcı • bağlantı bekleniyor");
-            status.setText(holding ? "Canlı yayın" : "Konuşmak için basılı tut");
-            connection.setText("Tarayıcı bağlantısı");
-        } else if (receiver != null) {
+        if (receiver != null) {
+            targetLabel.setVisibility(View.VISIBLE);
             targetLabel.setText(receiver.paired() ? "Wi-Fi alıcı • eşleşti" : "Wi-Fi alıcı modu");
             status.setText("Ses bekleniyor");
             connection.setText("Alıcı bilgileri");
             mic.active = false; mic.invalidate();
         } else {
-            targetLabel.setText(wifiMode && !host.isEmpty() ? "Wi-Fi · " + host :
-                selected != null ? "Bluetooth · " + deviceName(selected) : "Cihaz seçilmedi");
+            String target = wifiMode && !host.isEmpty() ? "Wi-Fi · " + host :
+                selected != null ? "Bluetooth · " + deviceName(selected) : "";
+            targetLabel.setText(target);
+            targetLabel.setVisibility(target.isEmpty() ? View.GONE : View.VISIBLE);
             status.setText(holding ? "Canlı yayın" : "Konuşmak için basılı tut");
-            connection.setText("Cihaz seç / Bağlantı");
+            connection.setText("Cihaz Seç / Bağlantı");
         }
     }
     private void toast(String text) {
@@ -188,14 +184,11 @@ public final class MainActivity extends Activity {
     private void chooseConnection() {
         releasePress();
         if (receiver != null) { receiverInfo(); return; }
-        if (browser != null) { browserInfo(); return; }
         new AlertDialog.Builder(this).setTitle("Cihaz bağlantısı")
-            .setItems(new String[]{"Tarayıcı (bilgisayara kurulum gerekmez)","Bluetooth hoparlör / kulaklık","Wi-Fi cihaz tanımla","Wi-Fi alıcı modu","Eski Windows alıcısı (22 karakter)"}, (d, which) -> {
-                if (which == 0) startBrowser();
-                else if (which == 1) chooseBluetooth();
-                else if (which == 2) chooseWifi();
-                else if(which==3) startReceiver();
-                else chooseLegacyWifi();
+            .setItems(new String[]{"Bluetooth Hoparlör / Kulaklık","Wi-Fi cihaz tanımla","Wi-Fi alıcı modu"}, (d, which) -> {
+                if (which == 0) chooseBluetooth();
+                else if (which == 1) chooseWifi();
+                else if (which == 2) startReceiver();
             }).setNegativeButton("Kapat", null).show();
     }
     private void chooseBluetooth() {
@@ -262,100 +255,6 @@ public final class MainActivity extends Activity {
             },"CepMikrofon-PairSender").start();
         }));dialog.show();
     }
-    private void chooseLegacyWifi() {
-        if (WifiAudio.address(this) == null) {
-            toast("Önce Wi-Fi ağına bağlanın"); return;
-        }
-        LinearLayout area = new LinearLayout(this); area.setOrientation(LinearLayout.VERTICAL);
-        area.setPadding(dp(24),dp(8),dp(24),0);
-        TextView help = label("Eski Windows alıcısında gösterilen IP ve 22 karakterli kodu girin.",14,INK,false);
-        help.setGravity(Gravity.START);
-        EditText ip = new EditText(this);
-        ip.setSingleLine(true); ip.setHint("Alıcının IPv4 adresi");
-        ip.setInputType(android.text.InputType.TYPE_CLASS_PHONE);
-        ip.setText(host);
-        EditText secret = new EditText(this);
-        secret.setSingleLine(true); secret.setHint("Alıcı kodu");
-        secret.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        secret.setText(key);
-        area.addView(help); area.addView(ip); area.addView(secret);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Eski Windows alıcısı").setView(area)
-            .setPositiveButton("Kaydet", null).setNegativeButton("İptal", null).create();
-        dialog.setOnShowListener(v -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(b -> {
-            try {
-                String h = ip.getText().toString().trim(), k = secret.getText().toString().trim();
-                WifiAudio.parseAddress(h); WifiAudio.decode(k);
-                host = h; key = k; wifiMode = true; selected = null;
-                prefs.edit().putBoolean("wifi_mode", true).putString("host", h).putString("key", k).apply();
-                updateStatus(); dialog.dismiss();
-            } catch (Exception e) { toast("Yerel IP adresini ve 22 karakterli alıcı kodunu kontrol edin"); }
-        }));
-        dialog.show();
-    }
-    private byte[] readAsset(String name) throws java.io.IOException {
-        try (java.io.InputStream in = getAssets().open(name);
-             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
-            byte[] bytes = new byte[4096]; int n;
-            while ((n=in.read(bytes))!=-1)out.write(bytes,0,n);
-            return out.toByteArray();
-        }
-    }
-    private void startBrowser() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, ASK_BROWSER_MIC); return;
-        }
-        String local = WifiAudio.address(this);
-        if (local == null) { toast("Önce Wi-Fi ağına bağlanın"); return; }
-        try {
-            browserAddress=local;
-            browser=new BrowserAudioServer(WifiAudio.parseAddress(local),readAsset("receiver.html"),readAsset("receiver.js"),
-                () -> runOnUiThread(() -> {
-                    if(browser!=null && !browser.connected() && holding)releasePress();
-                    updateStatus();
-                }));
-            wifiMode=false; selected=null; updateStatus(); scanBrowserQr();
-        } catch(Exception e) { browser=null; browserAddress=""; updateStatus(); toast("Tarayıcı açılamadı: "+e.getMessage()); }
-    }
-    private void scanBrowserQr(){
-        if(browser==null)return;
-        scanningBrowser=true;
-        try{
-            new IntentIntegrator(this).setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
-                    .setPrompt("PC tarayıcısında "+browser.url()+" adresini açın ve QR kodu okutun.")
-                    .setBeepEnabled(false).setOrientationLocked(true).initiateScan();
-        }catch(Exception e){scanningBrowser=false;toast("Kamera açılamadı");browserInfo();}
-    }
-    @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
-        IntentResult result=IntentIntegrator.parseActivityResult(requestCode,resultCode,data);
-        if(result!=null){
-            scanningBrowser=false;
-            if(browser!=null && result.getContents()!=null){
-                if(browser.approveQr(result.getContents()))toast("QR okundu, eşleştiriliyor");
-                else{toast("Bu QR kodu geçersiz veya süresi dolmuş");browserInfo();}
-            }else if(browser!=null)browserInfo();
-            updateStatus();return;
-        }
-        super.onActivityResult(requestCode,resultCode,data);
-    }
-    private void browserInfo() {
-        if(browser==null)return;
-        if(!browserAddress.equals(WifiAudio.address(this))) {
-            stopBrowser();toast("Wi-Fi adresi değişti. Tarayıcıyı yeniden açın.");return;
-        }
-        String data="Adres: "+browser.url();
-        new AlertDialog.Builder(this).setTitle(browser.connected()?"Tarayıcı eşleşti":"Tarayıcı alıcı")
-            .setMessage(data+"\n\nBilgisayarda Chrome/Edge ile adresi açın. QR kodu telefon kamerasıyla okutun; tarayıcıda Sesi aç'a tıklayın. Aynı güvenilir Wi-Fi ağında olun.")
-            .setPositiveButton("QR tara",(d,w)->scanBrowserQr())
-            .setNeutralButton("Adresi kopyala",(d,w)->{
-                getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Cep Mikrofon tarayıcı",browser.url()));
-                toast("Tarayıcı adresi kopyalandı");
-            }).setNegativeButton("Tarayıcıyı kapat",(d,w)->stopBrowser()).show();
-    }
-    private void stopBrowser(){
-        BrowserAudioServer old=browser;browser=null;browserAddress="";
-        if(old!=null)old.close();
-        updateStatus();
-    }
     private void startReceiver() {
         if (WifiAudio.address(this) == null) { toast("Önce Wi-Fi ağına bağlanın"); return; }
         try {
@@ -385,7 +284,7 @@ public final class MainActivity extends Activity {
     }
 
     private final Runnable beginAudio = () -> {
-        if (holding && !engine.start(wifiMode ? null : selected, host, key, browser)) {
+        if (holding && !engine.start(wifiMode ? null : selected, host, key)) {
             releasePress(); toast("Ses çıkışı hazırlanıyor, tekrar basın");
         }
     };
@@ -395,10 +294,7 @@ public final class MainActivity extends Activity {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, ASK_MIC); return;
         }
-        if (browser != null) {
-            if(!browserAddress.equals(WifiAudio.address(this))){stopBrowser();toast("Wi-Fi adresi değişti");return;}
-            if(!browser.connected()){browserInfo();return;}
-        } else if ((!wifiMode && selected == null) || (wifiMode && host.isEmpty())) {
+        if ((!wifiMode && selected == null) || (wifiMode && host.isEmpty())) {
             chooseConnection(); return;
         }
         if (wifiMode && WifiAudio.address(this) == null) { toast("Wi-Fi bağlantısını kontrol edin"); return; }
@@ -423,17 +319,16 @@ public final class MainActivity extends Activity {
         }
         if (requestCode == ASK_BT) chooseBluetooth();
         if (requestCode == ASK_MIC) toast("Mikrofon hazır. Konuşmak için basılı tutun.");
-        if (requestCode == ASK_BROWSER_MIC) startBrowser();
     }
     @Override protected void onPause() {
-        releasePress(); if(!scanningBrowser)stopBrowser(); stopReceiver(); super.onPause();
+        releasePress(); stopReceiver(); super.onPause();
     }
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (!hasFocus && holding) releasePress();
     }
     @Override protected void onDestroy() {
-        releasePress(); stopBrowser(); stopReceiver();
+        releasePress(); stopReceiver();
         audio.unregisterAudioDeviceCallback(routeWatcher);
         super.onDestroy();
     }

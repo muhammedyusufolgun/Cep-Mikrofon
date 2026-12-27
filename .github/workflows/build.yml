@@ -4,7 +4,7 @@ on:
     branches: [main]
     paths:
       - 'app/**'
-      - 'browser/**'
+      - 'tests/**'
       - '.github/workflows/build.yml'
       - 'build.gradle'
       - 'settings.gradle'
@@ -21,16 +21,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Tarayıcı alıcıyı paketle ve test et
-        run: |
-          npm install --prefix browser --no-audit --no-fund
-          npm --prefix browser test
-          npm --prefix browser run build
-          javac -d /tmp/browser-test app/src/main/java/com/olgun/cepmikrofon/BrowserAudioServer.java browser/BrowserServerTest.java
-          java -cp /tmp/browser-test com.olgun.cepmikrofon.BrowserServerTest
       - name: Android SDK 35
         run: |
           SDKMANAGER="$(command -v sdkmanager || true)"
@@ -47,7 +37,7 @@ jobs:
         run: |
           BC="$(find "$HOME/.gradle/caches/modules-2/files-2.1/org.bouncycastle/bcprov-jdk18on/1.81" -name 'bcprov-jdk18on-1.81.jar' | head -1)"
           test -n "$BC"
-          javac -cp "$BC" -d /tmp/wifi-pair-test app/src/main/java/com/olgun/cepmikrofon/WifiPairing.java browser/WifiPairingTest.java
+          javac -cp "$BC" -d /tmp/wifi-pair-test app/src/main/java/com/olgun/cepmikrofon/WifiPairing.java tests/WifiPairingTest.java
           java -cp "/tmp/wifi-pair-test:$BC" com.olgun.cepmikrofon.WifiPairingTest
       - name: APK hazırla
         run: |
@@ -62,8 +52,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v1.3 >/dev/null 2>&1; then
-            gh release upload v1.3 dist/Cep-Mikrofon.apk --clobber
+          if gh release view v1.4 >/dev/null 2>&1; then
+            gh release upload v1.4 dist/Cep-Mikrofon.apk --clobber
           else
-            gh release create v1.3 dist/Cep-Mikrofon.apk --title "Cep Mikrofon 1.3" --notes "Android 8.0+ — QR tarayıcı ve 4 karakterli güvenli Wi-Fi eşleştirme."
+            gh release create v1.4 dist/Cep-Mikrofon.apk --title "Cep Mikrofon 1.4" --notes "Android 8.0+ — Bluetooth hoparlör ve 4 karakterli güvenli Wi-Fi eşleştirme."
           fi
