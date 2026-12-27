@@ -20,3 +20,20 @@
 ## Derleme
 GitHub Actions: **Cep Mikrofon APK**. Debug imzalı `Cep-Mikrofon.apk` derlenir ve artifact olarak yüklenir; başarılı çalışmada v1.0 sürümüne de eklenir.
 Yerel derleme: JDK 17, Gradle 8.9, Android SDK 35 ve `gradle :app:assembleDebug`.
+
+
+## Windows alıcı ve video konferans
+Android v1.0 uygulamasıyla uyumlu **Cep-Mikrofon-Alici.exe**, Windows 10/11 x64 için bağımsız alıcıdır.
+[Windows sürümleri](https://github.com/muhammedyusufolgun/Cep-Mikrofon/releases) bölümünden indirilebilir.
+Bu uygulama telefonun şifreli Wi-Fi sesini Windows'ta seçilen ses çıkışına yönlendirir.
+
+Video konferans için:
+1. Bilgisayarda [VB-CABLE](https://vb-audio.com/Cable/) veya eşdeğer kullanmaya yetkili olduğunuz sanal ses sürücüsünü kurun. Sürücü ayrı dağıtılır; kendi lisans koşullarına tabidir.
+2. Windows Cep Mikrofon Alıcı'yı açıp yerel ağ IP'sini ve **CABLE Input** ses çıkışını seçin. Alıcıyı başlatın. Windows güvenlik duvarı gerekirse yalnızca özel yerel ağ için izin ister.
+3. Telefon ve bilgisayar aynı yerel ağda olmalıdır. Telefonda Cihaz seç / Bağlantı > Wi-Fi üzerinden cihaz tanımla bölümünde Windows alıcının IP adresini ve kodunu girin.
+4. Teams, Zoom, Meet, OBS veya diğer kayıt/konferans uygulamalarının mikrofon ayarından **CABLE Output** (VB-Audio Virtual Cable) seçin.
+5. Telefonda mikrofon simgesine basılı tutun. Bırakınca gönderim durur. Konferansın hoparlörünü normal kulaklık/hoparlör olarak bırakın; kabloya göndermeyin.
+
+Windows alıcı 48 kHz/16 bit PCM paketlerini AES-GCM ile doğrular, yalnızca seçilmiş yerel arayüzde UDP 46581 dinler, kayıt tutmaz. Windows ses aygıtına mono sesi iki kanala çoğaltarak aktarır. Sanal sürücü, Windows donanımı, konferans yazılımının işlemeleri ve tamponlar ses kalitesini/gecikmeyi etkileyebilir. Bluetooth doğrudan konferans mikrofonu görevi görmez; PC bağlantısı Wi-Fi ile sağlanır.
+
+Android'in uygulamalar arası mikrofon girişinin yerine sanal ses aktarması normal APK ile desteklenmez. Windows alıcı için sanal mikrofon sürücüsü ayrı gereklidir; uygulama sürücü yüklemez. Android APK değişmedi.

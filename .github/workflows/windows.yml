@@ -1,0 +1,44 @@
+name: Cep Mikrofon Windows Alıcı
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'windows/**'
+      - '.github/workflows/windows.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Windows alıcıyı derle
+        shell: pwsh
+        run: |
+          dotnet publish windows/CepMikrofon.Alici/CepMikrofon.Alici.csproj -c Release -r win-x64 --self-contained true -o dist/windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = "dist/windows/Cep-Mikrofon-Alici.exe"
+          if (!(Test-Path $exe)) { throw "EXE bulunamadı" }
+          $test = Start-Process -FilePath (Resolve-Path $exe) -ArgumentList "--self-test" -Wait -PassThru
+          if ($test.ExitCode -ne 0) { throw "AES-GCM protokol öz testi başarısız" }
+          Get-FileHash $exe -Algorithm SHA256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Cep-Mikrofon-Windows
+          path: dist/windows/Cep-Mikrofon-Alici.exe
+      - name: Windows sürümünü yayımla
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view windows-v1.1 *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create windows-v1.1 --title "Cep Mikrofon Windows Alıcı 1.1" --notes "Windows 10/11 x64 LAN alıcısı. Android v1.0 APK ile uyumlu. Konferans mikrofonu için ayrı bir sanal ses sürücüsü gerekir." dist/windows/Cep-Mikrofon-Alici.exe
+          } else {
+            gh release upload windows-v1.1 dist/windows/Cep-Mikrofon-Alici.exe --clobber
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
