@@ -10,7 +10,7 @@ final class AudioEngine {
     private final Context context;
     private final Callback callback;
     private volatile Worker current;
-    interface Callback { void failed(String message); }
+    interface Callback { void ready(long pressId); void failed(long pressId, String message); }
     AudioEngine(Context c, Callback cb) { context = c; callback = cb; }
 
     static AudioTrack makeTrack(AudioDeviceInfo preferred) {
@@ -34,9 +34,9 @@ final class AudioEngine {
         }
         return track;
     }
-    synchronized boolean start(AudioDeviceInfo device, String host, String key) {
+    synchronized boolean start(AudioDeviceInfo device, String host, String key, long pressId) {
         if (current != null) return false;
-        Worker w = new Worker(device, host, key);
+        Worker w = new Worker(device, host, key, pressId);
         current = w;
         new Thread(w, "CepMikrofon-Live").start();
         return true;
@@ -47,9 +47,10 @@ final class AudioEngine {
     private final class Worker implements Runnable {
         final AudioDeviceInfo device;
         final String host, key;
+        final long pressId;
         volatile boolean running = true;
         private AudioTrack output;
-        Worker(AudioDeviceInfo d, String h, String k) { device = d; host = h; key = k; }
+        Worker(AudioDeviceInfo d, String h, String k, long id) { device = d; host = h; key = k; pressId = id; }
 
         synchronized void cancel() {
             running = false;
@@ -83,7 +84,18 @@ final class AudioEngine {
                 }
                 if (device == null) wifi = new WifiAudio.Sender(context, host, key);
                 else {
-                    track = makeTrack(device);
+                    // Resolve the current Android audio port before opening the output.
+                    AudioDeviceInfo fresh = null;
+                    int matches = 0;
+                    for (AudioDeviceInfo candidate : manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                        if (BluetoothRoute.matches(device, candidate)) {
+                            if (candidate.getId() == device.getId()) { fresh = candidate; matches = 1; break; }
+                            fresh = candidate; matches++;
+                        }
+                    }
+                    if (fresh == null || matches != 1)
+                        throw new IllegalStateException("Bluetooth medya bağlantısı hazır değil");
+                    track = makeTrack(fresh);
                     synchronized (this) {
                         if (!running) return;
                         output = track;
@@ -91,20 +103,25 @@ final class AudioEngine {
                     }
                     // Verify routing using silence before sending speech.
                     byte[] silent = new byte[WifiAudio.FRAME];
-                    long deadline = SystemClock.elapsedRealtime() + 850;
+                    long deadline = SystemClock.elapsedRealtime() + 2000;
                     while (running && SystemClock.elapsedRealtime() < deadline) {
-                        track.write(silent, 0, silent.length, AudioTrack.WRITE_NON_BLOCKING);
-                        AudioDeviceInfo routed = track.getRoutedDevice();
-                        if (routed != null && routed.getId() == device.getId()) break;
+                        int written = track.write(silent, 0, silent.length, AudioTrack.WRITE_NON_BLOCKING);
+                        if (written < 0 && running)
+                            throw new IllegalStateException("Bluetooth medya çıkışı başlatılamadı");
+                        if (BluetoothRoute.matches(fresh, track.getRoutedDevice())) break;
                         SystemClock.sleep(12);
                     }
                     AudioDeviceInfo routed = track.getRoutedDevice();
                     if (!running) return;
-                    if (routed == null || routed.getId() != device.getId())
-                        throw new IllegalStateException("Bluetooth ses çıkışına yönlendirilemedi");
+                    if (!BluetoothRoute.matches(fresh, routed))
+                        throw new IllegalStateException("Medya sesi cihaza yönlendirilemedi. Bluetooth medya bağlantısını kontrol edin.");
                 }
                 if (!running) return;
                 mic.startRecording();
+                if (mic.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING)
+                    throw new IllegalStateException("Mikrofon başlatılamadı");
+                if (!running) return;
+                callback.ready(pressId);
                 byte[] frame = new byte[WifiAudio.FRAME];
                 while (running) {
                     int n = mic.read(frame, 0, frame.length, AudioRecord.READ_BLOCKING);
@@ -114,14 +131,14 @@ final class AudioEngine {
                     if (wifi != null) wifi.send(WifiAudio.SOUND, frame);
                     else {
                         AudioDeviceInfo routed = track.getRoutedDevice();
-                        if (routed == null || routed.getId() != device.getId())
-                            throw new IllegalStateException("Bluetooth bağlantısı kesildi");
+                        if (!BluetoothRoute.matches(device, routed))
+                            throw new IllegalStateException("Bluetooth medya bağlantısı kesildi; cihaz kayıtlı kalır");
                         if (running && track.write(frame, 0, frame.length, AudioTrack.WRITE_NON_BLOCKING) < 0 && running)
                             throw new IllegalStateException("Bluetooth ses çıkışı kesildi");
                     }
                 }
             } catch (Exception e) {
-                if (running) callback.failed(e.getMessage() == null ? "Ses bağlantısı kurulamadı" : e.getMessage());
+                if (running) callback.failed(pressId, e.getMessage() == null ? "Ses bağlantısı kurulamadı" : e.getMessage());
             } finally {
                 if (mic != null) {
                     try { mic.stop(); } catch (IllegalStateException ignored) {}

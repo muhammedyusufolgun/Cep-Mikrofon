@@ -39,6 +39,10 @@ jobs:
           test -n "$BC"
           javac -cp "$BC" -d /tmp/wifi-pair-test app/src/main/java/com/olgun/cepmikrofon/WifiPairing.java tests/WifiPairingTest.java
           java -cp "/tmp/wifi-pair-test:$BC" com.olgun.cepmikrofon.WifiPairingTest
+      - name: Bluetooth cihaz kimliğini test et
+        run: |
+          javac -d /tmp/bt-route-test app/src/main/java/com/olgun/cepmikrofon/RouteIdentity.java tests/RouteIdentityTest.java
+          java -cp /tmp/bt-route-test com.olgun.cepmikrofon.RouteIdentityTest
       - name: APK hazırla
         run: |
           mkdir -p dist
@@ -52,8 +56,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v1.4 >/dev/null 2>&1; then
-            gh release upload v1.4 dist/Cep-Mikrofon.apk --clobber
+          if gh release view v1.5 >/dev/null 2>&1; then
+            gh release upload v1.5 dist/Cep-Mikrofon.apk --clobber
           else
-            gh release create v1.4 dist/Cep-Mikrofon.apk --title "Cep Mikrofon 1.4" --notes "Android 8.0+ — Bluetooth hoparlör ve 4 karakterli güvenli Wi-Fi eşleştirme."
+            gh release create v1.5 dist/Cep-Mikrofon.apk --title "Cep Mikrofon 1.5" --notes "Android 8.0+ — Bluetooth medya bağlantısı otomatik tanıma, gerçek yayın durumu ve Wi-Fi IP bilgileri."
           fi
