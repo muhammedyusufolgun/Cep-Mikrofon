@@ -59,7 +59,12 @@ public class BrowserServerTest {
             }
             try(Socket wrong=open(local)){
                 handshake(wrong,host);
-                frame(new DataInputStream(wrong.getInputStream()),2);
+                DataInputStream input=new DataInputStream(wrong.getInputStream());
+                String id=new String(frame(input,1),StandardCharsets.US_ASCII);
+                expect(id.startsWith("PAIR."),"QR ID");
+                expect(!server.connected(),"Browser paired without QR");
+                expect(server.approveQr("CEPMIKROFON:1:"+id.substring(5)+":AAECAwQFBgcICQoLDA0ODw"),"QR approval");
+                frame(input,2);
                 reply(wrong,new byte[16]);
                 expect(wrong.getInputStream().read()==-1,"Unauthorized receiver was not closed");
                 expect(!server.connected(),"Unauthorized browser connected");
@@ -67,7 +72,12 @@ public class BrowserServerTest {
             try(Socket correct=open(local)){
                 handshake(correct,host);
                 DataInputStream in=new DataInputStream(correct.getInputStream());
-                byte[] challenge=frame(in,2), key=Base64.getUrlDecoder().decode(server.code());
+                String id=new String(frame(in,1),StandardCharsets.US_ASCII);
+                expect(id.startsWith("PAIR."),"QR challenge ID");
+                expect(!server.connected(),"Browser connected before scan");
+                expect(!server.approveQr("CEPMIKROFON:1:AAAAAAAAAAAAAAAAAAAAAA:AAECAwQFBgcICQoLDA0ODw"),"Wrong QR accepted");
+                expect(server.approveQr("CEPMIKROFON:1:"+id.substring(5)+":AAECAwQFBgcICQoLDA0ODw"),"Correct QR rejected");
+                byte[] challenge=frame(in,2), key=Base64.getUrlDecoder().decode("AAECAwQFBgcICQoLDA0ODw");
                 expect(challenge.length==40,"Challenge");
                 byte[] plain=crypt(Cipher.DECRYPT_MODE,key,Arrays.copyOfRange(challenge,0,12),
                     "CM-BROWSER-SERVER-v1".getBytes(StandardCharsets.UTF_8),Arrays.copyOfRange(challenge,12,28));

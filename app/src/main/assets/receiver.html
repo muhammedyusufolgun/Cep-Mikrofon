@@ -6,7 +6,7 @@
 </style></head>
 <body><main class="panel"><h1>Cep Mikrofon</h1><div class="mic" id="mic" aria-hidden="true"><svg viewBox="0 0 80 80" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round"><rect x="28" y="6" width="24" height="43" rx="12" fill="currentColor"/><path d="M18 36v5a22 22 0 0044 0v-5M40 64v12M27 76h26"/></svg></div>
 <p id="status" role="status">Bağlantı bekleniyor</p><div class="level"><div id="level"></div></div>
-<div id="pair"><label for="code">Telefonda gösterilen alıcı kodu</label><input id="code" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="22" placeholder="22 karakterli kod"><button id="connect">Bağlan ve sesi aç</button></div>
+<div id="pair"><canvas id="qr" width="216" height="216" style="max-width:100%;height:auto;image-rendering:pixelated" hidden></canvas><p id="qrHelp">QR kod hazırlanıyor…</p><button id="retry" hidden>Yeni QR kod</button></div><button id="connect">Sesi aç</button>
 <button id="disconnect" hidden>Bağlantıyı kes</button>
 <p class="note">Mikrofon için telefondaki düğmeyi basılı tutun. Bu sekmenin sesi, destekleyen toplantı uygulamalarında sekme sesi olarak paylaşılabilir. Yerel HTTP sayfası nedeniyle yalnızca güvendiğiniz Wi-Fi ağlarında kullanın.</p>
 <p class="signature">Muhammed Yusuf OLGUN</p></main>

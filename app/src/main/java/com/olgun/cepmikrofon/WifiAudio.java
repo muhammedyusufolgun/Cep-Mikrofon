@@ -71,6 +71,39 @@ final class WifiAudio {
         return ip;
     }
 
+    static String[] pairByCode(Context context,String code)throws Exception {
+        String pin=WifiPairing.normalize(code);
+        Network network=wifi(context);
+        if(network==null)throw new IllegalStateException("Wi-Fi bağlı değil");
+        java.util.List<InetAddress> targets=new java.util.ArrayList<>();
+        targets.add(InetAddress.getByName("255.255.255.255"));
+        LinkProperties lp=context.getSystemService(ConnectivityManager.class).getLinkProperties(network);
+        if(lp!=null)for(LinkAddress link:lp.getLinkAddresses()){
+            if(!(link.getAddress() instanceof Inet4Address))continue;
+            int bits=link.getPrefixLength();if(bits<1||bits>30)continue;
+            byte[] raw=link.getAddress().getAddress();
+            int value=ByteBuffer.wrap(raw).getInt(), mask=-1<<(32-bits);
+            targets.add(InetAddress.getByAddress(ByteBuffer.allocate(4).putInt(value|~mask).array()));
+        }
+        java.util.List<InetAddress> candidates;
+        try(DatagramSocket socket=new DatagramSocket(null)){
+            network.bindSocket(socket);socket.bind(new InetSocketAddress(0));
+            candidates=WifiPairing.discover(socket,targets);
+        }
+        for(InetAddress candidate:candidates){
+            try(Socket socket=network.getSocketFactory().createSocket()){
+                socket.connect(new InetSocketAddress(candidate,WifiPairing.PAIR_PORT),1800);
+                socket.setSoTimeout(5000);socket.setTcpNoDelay(true);
+                byte[] paired=WifiPairing.exchange(socket,pin,true);
+                if(socket.getInputStream().read()!=0x7f){java.util.Arrays.fill(paired,(byte)0);continue;}
+                String encoded=Base64.encodeToString(paired, Base64.NO_WRAP|Base64.URL_SAFE|Base64.NO_PADDING);
+                java.util.Arrays.fill(paired,(byte)0);
+                return new String[]{candidate.getHostAddress(),encoded};
+            }catch(Exception ignored){}
+        }
+        throw new IllegalStateException(candidates.isEmpty()?"Alıcı bulunamadı. İki cihaz aynı Wi-Fi ağında olmalı.":"Kod doğrulanamadı veya alıcı zaten eşleşmiş.");
+    }
+
     private static byte[] crypt(int mode, SecretKeySpec key, byte[] header, byte[] bytes) throws Exception {
         byte[] nonce = new byte[12];
         System.arraycopy(header, 4, nonce, 0, 12);
@@ -116,7 +149,8 @@ final class WifiAudio {
 
     static final class Receiver implements AutoCloseable {
         private final DatagramSocket socket;
-        private final SecretKeySpec key;
+        private volatile SecretKeySpec key;
+        private final WifiPairing.Server pairing;
         private final AudioTrack track;
         private final Runnable ended;
         private final Map<Long,Integer> retired = new LinkedHashMap<>();
@@ -124,19 +158,22 @@ final class WifiAudio {
         private Thread thread;
         Receiver(Context context, String code, Runnable ended) throws Exception {
             this.ended = ended;
-            key = new SecretKeySpec(decode(code), "AES");
             String local = address(context);
             if (local == null) throw new IllegalStateException("Wi-Fi bağlı değil");
             DatagramSocket s = new DatagramSocket(null);
             AudioTrack t = null;
+            WifiPairing.Server pair=null;
             try {
                 s.bind(new InetSocketAddress(parseAddress(local), PORT));
                 s.setSoTimeout(40);
                 t = AudioEngine.makeTrack(null);
-                socket = s; track = t;
-            } catch (Exception e) { s.close(); if (t != null) t.release(); throw e; }
+                pair=new WifiPairing.Server(parseAddress(local),code,k -> key=new SecretKeySpec(k,"AES"));
+                socket = s; track = t; pairing=pair;
+            } catch (Exception e) { s.close(); if (t != null) t.release(); if(pair!=null)pair.close(); throw e; }
         }
+        boolean paired(){return pairing.paired();}
         void start() {
+            pairing.start();
             thread = new Thread(this::loop, "CepMikrofon-Wifi");
             thread.start();
         }
@@ -172,8 +209,9 @@ final class WifiAudio {
                     if (type == STOP && packet.getLength() != HEADER + 16) continue;
                     byte[] header = java.util.Arrays.copyOf(buf, HEADER);
                     byte[] encrypted = java.util.Arrays.copyOfRange(buf, HEADER, packet.getLength());
-                    byte[] decoded;
-                    try { decoded = crypt(Cipher.DECRYPT_MODE, key, header, encrypted); }
+                    byte[] decoded; SecretKeySpec currentKey=key;
+                    if(currentKey==null)continue;
+                    try { decoded = crypt(Cipher.DECRYPT_MODE, currentKey, header, encrypted); }
                     catch (Exception invalid) { continue; }
                     if (type == STOP) {
                         if (active != null) silence();
@@ -190,14 +228,14 @@ final class WifiAudio {
             } catch (Exception ignored) {
                 // Network closed / device changed; release audio below.
             } finally {
-                silence(); track.release(); socket.close();
+                silence(); track.release(); socket.close(); pairing.close();
                 if (running) ended.run();
                 running = false;
             }
         }
         @Override public void close() {
             running = false;
-            socket.close();
+            pairing.close(); socket.close();
         }
     }
 }

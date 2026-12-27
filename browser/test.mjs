@@ -13,3 +13,6 @@ const auth=createCipheriv('aes-128-gcm',key,nonce);auth.setAAD(aad);auth.final()
 assert.deepEqual(Buffer.from(gcm(key,nonce,aad).encrypt(new Uint8Array(0))),auth.getAuthTag());
 assert.throws(()=>gcm(key,nonce,aad).decrypt(new Uint8Array(16)));
 console.log('AES-GCM PCM, challenge and tamper detection OK');
+
+import qrcode from 'qrcode-generator';
+const qr=qrcode(0,'M');qr.addData('CEPMIKROFON:1:AAAAAAAAAAAAAAAAAAAAAA:AAECAwQFBgcICQoLDA0ODw');qr.make();assert.ok(qr.getModuleCount()>20);console.log('QR generation OK');

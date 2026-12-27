@@ -16,6 +16,8 @@ import android.view.*;
 import android.widget.*;
 import java.util.ArrayList;
 import java.util.List;
+import com.google.zxing.integration.android.IntentIntegrator;
+import com.google.zxing.integration.android.IntentResult;
 
 public final class MainActivity extends Activity {
     private static final int BG = 0xfffafcfb, GREEN = 0xff159b61, INK = 0xff17241e;
@@ -28,7 +30,7 @@ public final class MainActivity extends Activity {
     private android.content.SharedPreferences prefs;
     private AudioDeviceInfo selected;
     private String host = "", key = "";
-    private boolean wifiMode, holding;
+    private boolean wifiMode, holding, scanningBrowser;
     private WifiAudio.Receiver receiver;
     private BrowserAudioServer browser;
     private String browserAddress = "";
@@ -168,7 +170,7 @@ public final class MainActivity extends Activity {
             status.setText(holding ? "Canlı yayın" : "Konuşmak için basılı tut");
             connection.setText("Tarayıcı bağlantısı");
         } else if (receiver != null) {
-            targetLabel.setText("Wi-Fi alıcı modu");
+            targetLabel.setText(receiver.paired() ? "Wi-Fi alıcı • eşleşti" : "Wi-Fi alıcı modu");
             status.setText("Ses bekleniyor");
             connection.setText("Alıcı bilgileri");
             mic.active = false; mic.invalidate();
@@ -188,11 +190,12 @@ public final class MainActivity extends Activity {
         if (receiver != null) { receiverInfo(); return; }
         if (browser != null) { browserInfo(); return; }
         new AlertDialog.Builder(this).setTitle("Cihaz bağlantısı")
-            .setItems(new String[]{"Tarayıcı (bilgisayara kurulum gerekmez)","Bluetooth hoparlör / kulaklık","Wi-Fi üzerinden cihaz tanımla","Wi-Fi alıcı modu"}, (d, which) -> {
+            .setItems(new String[]{"Tarayıcı (bilgisayara kurulum gerekmez)","Bluetooth hoparlör / kulaklık","Wi-Fi cihaz tanımla","Wi-Fi alıcı modu","Eski Windows alıcısı (22 karakter)"}, (d, which) -> {
                 if (which == 0) startBrowser();
                 else if (which == 1) chooseBluetooth();
                 else if (which == 2) chooseWifi();
-                else startReceiver();
+                else if(which==3) startReceiver();
+                else chooseLegacyWifi();
             }).setNegativeButton("Kapat", null).show();
     }
     private void chooseBluetooth() {
@@ -219,12 +222,53 @@ public final class MainActivity extends Activity {
             .setNegativeButton("Kapat", null).show();
     }
     private void chooseWifi() {
+        if(WifiAudio.address(this)==null){toast("Önce Wi-Fi ağına bağlanın");return;}
+        LinearLayout area=new LinearLayout(this);area.setOrientation(LinearLayout.VERTICAL);
+        area.setPadding(dp(24),dp(12),dp(24),0);
+        TextView help=label("Alıcı cihazdaki 4 karakterli kodu girin. Cihaz aynı Wi-Fi ağından otomatik bulunur.",14,INK,false);
+        help.setGravity(Gravity.START);area.addView(help);
+        EditText input=new EditText(this);input.setSingleLine(true);input.setHint("Örn. A7K2");
+        input.setTextSize(30);input.setGravity(Gravity.CENTER);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.AllCaps(),new android.text.InputFilter.LengthFilter(4)});
+        area.addView(input);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Wi-Fi cihaz tanımla").setView(area)
+                .setPositiveButton("Eşleştir",null).setNegativeButton("İptal",null).create();
+        dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(b->{
+            final String pin;
+            try{pin=WifiPairing.normalize(input.getText().toString());}
+            catch(Exception invalid){input.setError("4 karakterli alıcı kodu girin");return;}
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
+            dialog.setCancelable(false);input.setEnabled(false);help.setText("Yerel ağda alıcı aranıyor ve güvenli eşleştirme yapılıyor…");
+            new Thread(()->{
+                try{
+                    String[] result=WifiAudio.pairByCode(this,pin);
+                    runOnUiThread(()->{
+                        if(isFinishing()||isDestroyed())return;
+                        host=result[0];key=result[1];wifiMode=true;selected=null;
+                        prefs.edit().putBoolean("wifi_mode",true).putString("host",host).putString("key",key).apply();
+                        updateStatus();dialog.dismiss();toast("Wi-Fi cihazı eşleşti");
+                    });
+                }catch(Exception e){
+                    runOnUiThread(()->{
+                        if(isFinishing()||isDestroyed())return;
+                        help.setText(e.getMessage()==null?"Eşleştirme başarısız":e.getMessage());
+                        input.setEnabled(true);dialog.setCancelable(true);
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+                        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);
+                    });
+                }
+            },"CepMikrofon-PairSender").start();
+        }));dialog.show();
+    }
+    private void chooseLegacyWifi() {
         if (WifiAudio.address(this) == null) {
             toast("Önce Wi-Fi ağına bağlanın"); return;
         }
         LinearLayout area = new LinearLayout(this); area.setOrientation(LinearLayout.VERTICAL);
         area.setPadding(dp(24),dp(8),dp(24),0);
-        TextView help = label("Alıcı cihazda Cep Mikrofon > Wi-Fi alıcı modunu açın. Gösterilen IP ve alıcı kodunu girin.",14,INK,false);
+        TextView help = label("Eski Windows alıcısında gösterilen IP ve 22 karakterli kodu girin.",14,INK,false);
         help.setGravity(Gravity.START);
         EditText ip = new EditText(this);
         ip.setSingleLine(true); ip.setHint("Alıcının IPv4 adresi");
@@ -235,7 +279,7 @@ public final class MainActivity extends Activity {
         secret.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         secret.setText(key);
         area.addView(help); area.addView(ip); area.addView(secret);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Wi-Fi cihaz tanımla").setView(area)
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Eski Windows alıcısı").setView(area)
             .setPositiveButton("Kaydet", null).setNegativeButton("İptal", null).create();
         dialog.setOnShowListener(v -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(b -> {
             try {
@@ -269,21 +313,42 @@ public final class MainActivity extends Activity {
                     if(browser!=null && !browser.connected() && holding)releasePress();
                     updateStatus();
                 }));
-            wifiMode=false; selected=null; updateStatus(); browserInfo();
+            wifiMode=false; selected=null; updateStatus(); scanBrowserQr();
         } catch(Exception e) { browser=null; browserAddress=""; updateStatus(); toast("Tarayıcı açılamadı: "+e.getMessage()); }
+    }
+    private void scanBrowserQr(){
+        if(browser==null)return;
+        scanningBrowser=true;
+        try{
+            new IntentIntegrator(this).setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
+                    .setPrompt("PC tarayıcısında "+browser.url()+" adresini açın ve QR kodu okutun.")
+                    .setBeepEnabled(false).setOrientationLocked(true).initiateScan();
+        }catch(Exception e){scanningBrowser=false;toast("Kamera açılamadı");browserInfo();}
+    }
+    @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
+        IntentResult result=IntentIntegrator.parseActivityResult(requestCode,resultCode,data);
+        if(result!=null){
+            scanningBrowser=false;
+            if(browser!=null && result.getContents()!=null){
+                if(browser.approveQr(result.getContents()))toast("QR okundu, eşleştiriliyor");
+                else{toast("Bu QR kodu geçersiz veya süresi dolmuş");browserInfo();}
+            }else if(browser!=null)browserInfo();
+            updateStatus();return;
+        }
+        super.onActivityResult(requestCode,resultCode,data);
     }
     private void browserInfo() {
         if(browser==null)return;
         if(!browserAddress.equals(WifiAudio.address(this))) {
             stopBrowser();toast("Wi-Fi adresi değişti. Tarayıcıyı yeniden açın.");return;
         }
-        String data="Adres: "+browser.url()+"\nAlıcı kodu: "+browser.code();
-        new AlertDialog.Builder(this).setTitle("Tarayıcı alıcı")
-            .setMessage(data+"\n\nBilgisayarda Chrome/Edge ile adresi açın, kodu girin ve Bağlan ve sesi aç'a tıklayın. Aynı Wi-Fi ağında olun. Konferanslarda sekme ses paylaşımı kullanılabilir; sistem mikrofonu değildir. HTTP sayfası yalnız güvenilir yerel ağlar içindir.")
-            .setPositiveButton("Tamam",null)
-            .setNeutralButton("Kopyala",(d,w)->{
-                getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Cep Mikrofon tarayıcı",data));
-                toast("Tarayıcı bilgileri kopyalandı");
+        String data="Adres: "+browser.url();
+        new AlertDialog.Builder(this).setTitle(browser.connected()?"Tarayıcı eşleşti":"Tarayıcı alıcı")
+            .setMessage(data+"\n\nBilgisayarda Chrome/Edge ile adresi açın. QR kodu telefon kamerasıyla okutun; tarayıcıda Sesi aç'a tıklayın. Aynı güvenilir Wi-Fi ağında olun.")
+            .setPositiveButton("QR tara",(d,w)->scanBrowserQr())
+            .setNeutralButton("Adresi kopyala",(d,w)->{
+                getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Cep Mikrofon tarayıcı",browser.url()));
+                toast("Tarayıcı adresi kopyalandı");
             }).setNegativeButton("Tarayıcıyı kapat",(d,w)->stopBrowser()).show();
     }
     private void stopBrowser(){
@@ -294,7 +359,7 @@ public final class MainActivity extends Activity {
     private void startReceiver() {
         if (WifiAudio.address(this) == null) { toast("Önce Wi-Fi ağına bağlanın"); return; }
         try {
-            receiveCode = WifiAudio.newCode();
+            receiveCode = WifiPairing.newCode();
             receiver = new WifiAudio.Receiver(this, receiveCode, () -> runOnUiThread(() -> {
                 receiver = null; updateStatus(); toast("Wi-Fi alıcı bağlantısı durdu");
             }));
@@ -302,16 +367,17 @@ public final class MainActivity extends Activity {
         } catch (Exception e) { receiver = null; toast("Wi-Fi alıcı açılamadı: " + e.getMessage()); }
     }
     private void receiverInfo() {
-        String ip = WifiAudio.address(this);
-        if (ip == null) { stopReceiver(); toast("Wi-Fi bağlantısı kesildi"); return; }
-        String data = "IP: " + ip + "\nAlıcı kodu: " + receiveCode;
-        new AlertDialog.Builder(this).setTitle("Wi-Fi alıcı hazır")
-            .setMessage(data + "\n\nGönderen cihazda bu bilgileri tanımlayın. Alıcı modu bu ekran açıkken çalışır. Kodu sadece güvendiğiniz kişiyle paylaşın.")
-            .setPositiveButton("Tamam", null)
-            .setNeutralButton("Kopyala", (d,w) -> {
-                getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Cep Mikrofon alıcısı", data));
-                toast("Alıcı bilgileri kopyalandı");
-            }).setNegativeButton("Alıcıyı kapat", (d,w) -> stopReceiver()).show();
+        if(WifiAudio.address(this)==null){stopReceiver();toast("Wi-Fi bağlantısı kesildi");return;}
+        LinearLayout area=new LinearLayout(this);area.setOrientation(LinearLayout.VERTICAL);area.setPadding(dp(24),dp(12),dp(24),dp(10));
+        TextView code=label(receiveCode,38,INK,true);code.setLetterSpacing(.12f);area.addView(code,new LinearLayout.LayoutParams(-1,dp(70)));
+        TextView msg=label(receiver.paired()?"Bu alıcı eşleşti. Başka cihaz eşleştirmek için alıcıyı yeniden açın.":"Gönderen cihazda Wi-Fi cihaz tanımla bölümüne bu dört karakteri girin. Aynı Wi-Fi ağına bağlı olun.",14,INK,false);
+        area.addView(msg);
+        new AlertDialog.Builder(this).setTitle("Wi-Fi alıcı hazır").setView(area)
+            .setPositiveButton("Tamam",null)
+            .setNeutralButton("Kopyala",(d,w)->{
+                getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Cep Mikrofon alıcı kodu",receiveCode));
+                toast("Alıcı kodu kopyalandı");
+            }).setNegativeButton("Alıcıyı kapat",(d,w)->stopReceiver()).show();
     }
     private void stopReceiver() {
         if (receiver != null) { receiver.close(); receiver = null; receiveCode = ""; }
@@ -360,7 +426,7 @@ public final class MainActivity extends Activity {
         if (requestCode == ASK_BROWSER_MIC) startBrowser();
     }
     @Override protected void onPause() {
-        releasePress(); stopBrowser(); stopReceiver(); super.onPause();
+        releasePress(); if(!scanningBrowser)stopBrowser(); stopReceiver(); super.onPause();
     }
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);

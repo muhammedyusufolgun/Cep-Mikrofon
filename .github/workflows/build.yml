@@ -43,6 +43,12 @@ jobs:
           gradle-version: '8.9'
       - name: Derle ve kontrol et
         run: gradle --no-daemon :app:assembleDebug :app:lintDebug
+      - name: Dört karakterli Wi-Fi eşleştirmeyi test et
+        run: |
+          BC="$(find "$HOME/.gradle/caches/modules-2/files-2.1/org.bouncycastle/bcprov-jdk18on/1.81" -name 'bcprov-jdk18on-1.81.jar' | head -1)"
+          test -n "$BC"
+          javac -cp "$BC" -d /tmp/wifi-pair-test app/src/main/java/com/olgun/cepmikrofon/WifiPairing.java browser/WifiPairingTest.java
+          java -cp "/tmp/wifi-pair-test:$BC" com.olgun.cepmikrofon.WifiPairingTest
       - name: APK hazırla
         run: |
           mkdir -p dist
@@ -56,8 +62,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v1.2 >/dev/null 2>&1; then
-            gh release upload v1.2 dist/Cep-Mikrofon.apk --clobber
+          if gh release view v1.3 >/dev/null 2>&1; then
+            gh release upload v1.3 dist/Cep-Mikrofon.apk --clobber
           else
-            gh release create v1.2 dist/Cep-Mikrofon.apk --title "Cep Mikrofon 1.2" --notes "Android 8.0+ — Bluetooth / Wi-Fi / bilgisayarda kurulum gerektirmeyen tarayıcı alıcı."
+            gh release create v1.3 dist/Cep-Mikrofon.apk --title "Cep Mikrofon 1.3" --notes "Android 8.0+ — QR tarayıcı ve 4 karakterli güvenli Wi-Fi eşleştirme."
           fi

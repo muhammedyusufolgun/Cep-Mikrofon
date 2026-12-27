@@ -49,3 +49,10 @@ Android'in uygulamalar arası mikrofon girişinin yerine sanal ses aktarması no
 - Telefon ekranı açık olmalıdır; uygulamadan çıkınca tarayıcı erişimi kapanır. Kod her yeni tarayıcı oturumu için değişir.
 
 Tarayıcı alıcı JavaScript'i (yerel, çevrim dışı APK varlığı) için önce `npm install --prefix browser --no-audit --no-fund`, `npm --prefix browser test`, `npm --prefix browser run build`, ardından Android derleme komutunu çalıştırın. Actions hem tarayıcı şifreleme testini hem Java WebSocket protokolünü doğrular.
+
+
+## v1.3 — QR ve dört karakterli Wi-Fi eşleştirme
+- Tarayıcı seçildiğinde telefon kamerası açılır. Kamera ekranındaki HTTP adresini bilgisayarda açın; tarayıcı otomatik olarak QR kod gösterir. QR kodu okutun, bilgisayarda Sesi aç'a tıklayın.
+- Tarayıcı anahtarı cihazda rastgele oluşturulur ve QR üzerinden telefona geçer; ağda açık anahtar olarak gönderilmez. WebSocket doğrulaması ve AES-GCM ses şifrelemesi devam eder. HTTP sayfası nedeniyle yalnızca güvenilen ağda kullanın.
+- Wi-Fi alıcısı dört karakterli kod gösterir. Gönderende Wi-Fi cihaz tanımla bölümüne sadece kodu girin; yerel UDP yayın keşfiyle alıcı aranır. Aynı Wi-Fi ağında ve cihazlar arası bağlantının engellenmediği bir ağda çalışır. J-PAKE ile bağımsız 128 bit ses şifreleme anahtarı kurulur; kodun kendisi ağda iletilmez veya AES anahtarı olarak kullanılmaz. Alıcı başına dakikada en fazla altı eşleştirme denemesi yapılabilir; eşleştirme sonrası başka cihaz için alıcı modunu yeniden açın.
+- Önceki Windows EXE alıcı sürümü için Eski Windows alıcısı (22 karakter) seçeneği korunmuştur; bilgisayar için yeni QR modu önerilir.
