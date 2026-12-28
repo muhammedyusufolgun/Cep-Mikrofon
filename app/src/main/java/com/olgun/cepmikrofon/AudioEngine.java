@@ -14,24 +14,30 @@ final class AudioEngine {
     interface Callback { void ready(long pressId); void failed(long pressId, String message); }
     AudioEngine(Context c, Callback cb) { context = c; callback = cb; }
 
+    // Stereo output uses the conventional Bluetooth media format. Capture remains mono.
     static AudioTrack makeTrack(AudioDeviceInfo preferred) {
-        int min = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        int min = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT);
         if (min <= 0) throw new IllegalStateException("48 kHz ses çıkışı kullanılamıyor");
         AudioTrack track = new AudioTrack.Builder()
             .setAudioAttributes(new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             .setAudioFormat(new AudioFormat.Builder().setSampleRate(RATE)
-                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
             .setTransferMode(AudioTrack.MODE_STREAM)
-            .setBufferSizeInBytes(Math.max(min, FRAME * 3))
-            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+            .setBufferSizeInBytes(Math.max(min, FRAME * 2 * 4))
+            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_NONE)
             .build();
-        if (track.getState() != AudioTrack.STATE_INITIALIZED ||
-                (preferred != null && !track.setPreferredDevice(preferred))) {
+        if (track.getState() != AudioTrack.STATE_INITIALIZED) {
             track.release();
             throw new IllegalStateException("Ses çıkışı başlatılamadı");
+        }
+        if (preferred != null) {
+            // On some firmware revisions the default media route works even when
+            // the preferred-device request is refused. Speech still requires verified routing.
+            try { track.setPreferredDevice(preferred); }
+            catch (RuntimeException ignored) { /* Verify the actual default route below. */ }
         }
         return track;
     }
@@ -58,6 +64,39 @@ final class AudioEngine {
                 try { output.pause(); output.flush(); } catch (IllegalStateException ignored) {}
             }
         }
+        private AudioTrack openVerifiedTrack(AudioDeviceInfo expected, AudioDeviceInfo preferred, long timeout) {
+            AudioTrack candidate = null;
+            boolean success = false;
+            try {
+                candidate = makeTrack(preferred);
+                synchronized (this) {
+                    if (!running) return null;
+                    output = candidate;
+                    candidate.play();
+                }
+                byte[] silence = new byte[FRAME * 2];
+                long deadline = SystemClock.elapsedRealtime() + timeout;
+                while (running && SystemClock.elapsedRealtime() < deadline) {
+                    int written = candidate.write(silence,0,silence.length,AudioTrack.WRITE_NON_BLOCKING);
+                    if (written < 0) return null;
+                    if (BluetoothRoute.verified(expected,candidate.getRoutedDevice())) {
+                        success = true;
+                        return candidate;
+                    }
+                    SystemClock.sleep(15);
+                }
+            } catch (RuntimeException ignored) {
+                // A second attempt can use Android's normal media device selection.
+            } finally {
+                if (!success && candidate != null) synchronized (this) {
+                    if (output == candidate) output = null;
+                    try { candidate.pause(); candidate.flush(); } catch (IllegalStateException ignored) {}
+                    candidate.release();
+                }
+            }
+            return null;
+        }
+
         @android.annotation.SuppressLint("MissingPermission")
         @Override public void run() {
             AudioRecord mic = null;
@@ -92,33 +131,32 @@ final class AudioEngine {
                 }
                 if (fresh == null || matches != 1)
                     throw new IllegalStateException("Bluetooth medya bağlantısı hazır değil");
-                track = makeTrack(fresh);
-                synchronized (this) {
-                    if (!running) return;
-                    output = track;
-                    track.play();
-                }
-                // Verify routing using silence before sending speech.
-                byte[] silent = new byte[FRAME];
-                long deadline = SystemClock.elapsedRealtime() + 2000;
-                while (running && SystemClock.elapsedRealtime() < deadline) {
-                    int written = track.write(silent, 0, silent.length, AudioTrack.WRITE_NON_BLOCKING);
-                    if (written < 0 && running)
-                        throw new IllegalStateException("Bluetooth medya çıkışı başlatılamadı");
-                    if (BluetoothRoute.verified(fresh, track.getRoutedDevice())) break;
-                    SystemClock.sleep(12);
-                }
-                AudioDeviceInfo routed = track.getRoutedDevice();
+                track = openVerifiedTrack(fresh,fresh,2600);
+                if (track == null && running) track = openVerifiedTrack(fresh,null,1800);
                 if (!running) return;
-                if (!BluetoothRoute.verified(fresh, routed))
-                    throw new IllegalStateException("Medya sesi cihaza yönlendirilemedi. Bluetooth medya bağlantısını kontrol edin.");
-                if (!running) return;
+                if (track == null)
+                    throw new IllegalStateException("Eşleşme kayıtlı; seçili cihazın medya ses yolu açılamadı.");
                 mic.startRecording();
                 if (mic.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING)
                     throw new IllegalStateException("Mikrofon başlatılamadı");
                 if (!running) return;
+                long settle = SystemClock.elapsedRealtime() + 600;
+                byte[] warmup = new byte[FRAME * 2];
+                while (running && !BluetoothRoute.verified(fresh,track.getRoutedDevice()) &&
+                        SystemClock.elapsedRealtime() < settle) {
+                    track.write(warmup,0,warmup.length,AudioTrack.WRITE_NON_BLOCKING);
+                    SystemClock.sleep(15);
+                }
+                if (!running) return;
+                if (!BluetoothRoute.verified(fresh,track.getRoutedDevice()))
+                    throw new IllegalStateException("Mikrofon açıldığında Bluetooth medya bağlantısı değişti");
+                // Drain stale capture frames after a route transition.
+                byte[] discard = new byte[FRAME];
+                for (int i=0;running && i<16;i++)
+                    if (mic.read(discard,0,discard.length,AudioRecord.READ_NON_BLOCKING) <= 0) break;
+                if (!running) return;
                 callback.ready(pressId);
-                byte[] frame = new byte[FRAME];
+                byte[] frame = new byte[FRAME], stereo = new byte[FRAME * 2];
                 while (running) {
                     int n = mic.read(frame, 0, frame.length, AudioRecord.READ_BLOCKING);
                     if (!running) break;
@@ -127,7 +165,13 @@ final class AudioEngine {
                     AudioDeviceInfo routedNow = track.getRoutedDevice();
                     if (!BluetoothRoute.verified(fresh, routedNow))
                         throw new IllegalStateException("Bluetooth medya bağlantısı kesildi; cihaz kayıtlı kalır");
-                    if (running && track.write(frame, 0, frame.length, AudioTrack.WRITE_NON_BLOCKING) < 0 && running)
+                    for (int i=0, j=0;i<frame.length;i+=2,j+=4) {
+                        stereo[j] = stereo[j+2] = frame[i];
+                        stereo[j+1] = stereo[j+3] = frame[i+1];
+                    }
+                    // Never play captured speech on an unverified or switched output.
+                    if (running && BluetoothRoute.verified(fresh,track.getRoutedDevice()) &&
+                            track.write(stereo,0,stereo.length,AudioTrack.WRITE_NON_BLOCKING) < 0 && running)
                         throw new IllegalStateException("Bluetooth ses çıkışı kesildi");
                 }
             } catch (Exception e) {

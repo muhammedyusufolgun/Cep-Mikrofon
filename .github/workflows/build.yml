@@ -57,8 +57,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v1.6 >/dev/null 2>&1; then
-            gh release upload v1.6 dist/Cep-Mikrofon.apk --clobber
+          if gh release view v1.7 >/dev/null 2>&1; then
+            gh release upload v1.7 dist/Cep-Mikrofon.apk --clobber
           else
-            gh release create v1.6 dist/Cep-Mikrofon.apk --title "Cep Mikrofon 1.6" --notes "Android 8.0+ — Yalnızca Bluetooth hoparlör ve kulaklık, sade cihaz seçimi ve bas-konuş."
+            gh release create v1.7 dist/Cep-Mikrofon.apk --title "Cep Mikrofon 1.7" --notes "Android 8.0+ — Eşleşmiş cihaz kaydı, medya bağlantısının ayrı kontrolü ve Android 17 yeniden bağlanma desteği."
           fi

@@ -3,6 +3,13 @@ package com.olgun.cepmikrofon;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothA2dp;
+import android.companion.AssociationInfo;
+import android.companion.AssociationRequest;
+import android.companion.BluetoothDeviceFilter;
+import android.companion.CompanionDeviceManager;
 import android.content.*;
 import android.content.pm.PackageManager;
 import android.graphics.*;
@@ -19,29 +26,44 @@ import java.util.List;
 
 public final class MainActivity extends Activity {
     private static final int BG = 0xfffafcfb, GREEN = 0xff159b61;
-    private static final int ASK_MIC = 10, ASK_BT = 11, ASK_BT_SELECT = 12;
+    private static final int ASK_MIC = 10, ASK_BT = 11, ASK_BT_SELECT = 12, ASK_ASSOC = 13;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private AudioManager audio;
     private AudioEngine engine;
     private MicView mic;
     private TextView targetLabel, status, signature, connection;
     private android.content.SharedPreferences prefs;
-    private AudioDeviceInfo selected;
-    private boolean holding, transmitting;
-    private long pressId;
+    private BluetoothDevices devices;
+    private BluetoothDevices.Choice selected;
+    private boolean holding, transmitting, destroyed;
+    private long pressId, waitUntil, lastConnectRequest;
+    private String pendingAssociation = "";
+    private boolean receiverRegistered;
+    private final BroadcastReceiver btWatcher = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent event) { refreshBluetooth(); }
+    };
     private final AudioDeviceCallback routeWatcher = new AudioDeviceCallback() {
         @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) { refreshBluetooth(); }
         @Override public void onAudioDevicesAdded(AudioDeviceInfo[] added) { refreshBluetooth(); }
     };
 
     private void refreshBluetooth() {
-        boolean hadRoute = selected != null;
+        if (destroyed || devices == null) return;
+        if (bluetoothPermission()) devices.start();
         restoreBluetooth();
-        if (hadRoute && selected == null && holding) {
-            releasePress();
-            toast("Bluetooth medya bağlantısı kesildi. Yeniden bağlandığında cihaz otomatik tanınır.");
-        }
         updateStatus();
+    }
+
+    private void registerBluetoothEvents() {
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
+        filter.addAction(BluetoothDevice.ACTION_ACL_CONNECTED);
+        filter.addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED);
+        filter.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
+        filter.addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(btWatcher, filter, Context.RECEIVER_EXPORTED);
+        else registerReceiver(btWatcher, filter);
+        receiverRegistered = true;
     }
 
     @Override public void onCreate(Bundle state) {
@@ -64,10 +86,11 @@ public final class MainActivity extends Activity {
                 if (holding && id == pressId) { releasePress(); refreshBluetooth(); toast(error); }
             }); }
         });
+        devices = new BluetoothDevices(this, audio, this::refreshBluetooth);
         buildUi();
-        restoreBluetooth();
+        registerBluetoothEvents();
         audio.registerAudioDeviceCallback(routeWatcher, handler);
-        updateStatus();
+        refreshBluetooth();
     }
 
     private int dp(float n) { return Math.round(n * getResources().getDisplayMetrics().density); }
@@ -139,70 +162,45 @@ public final class MainActivity extends Activity {
         return Build.VERSION.SDK_INT < 31 || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
     }
 
-    private List<AudioDeviceInfo> bluetoothOutputs() {
-        List<AudioDeviceInfo> out = new ArrayList<>();
-        if (!bluetoothPermission()) return out;
-        for (AudioDeviceInfo d : audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS))
-            if (BluetoothRoute.supported(d)) out.add(d);
-        return out;
+    private List<BluetoothDevices.Choice> choices() {
+        if (!bluetoothPermission()) return new ArrayList<>();
+        try { return devices.list(); }
+        catch (RuntimeException ignored) { return new ArrayList<>(); }
     }
-    private String deviceName(AudioDeviceInfo d) { return BluetoothRoute.name(d); }
 
-    private void rememberBluetooth(AudioDeviceInfo d) {
-        selected = d;
-        prefs.edit().putString("bt_name", deviceName(d))
-                .putString("bt_address", BluetoothRoute.address(d)).putInt("bt_type", d.getType()).apply();
+    private void rememberBluetooth(BluetoothDevices.Choice choice) {
+        selected = choice;
+        prefs.edit().putString("bt_name", choice.name)
+                .putString("bt_address", choice.address).remove("bt_type").apply();
     }
 
     private void restoreBluetooth() {
-        AudioDeviceInfo previous = selected;
-        selected = null;
-        if (!bluetoothPermission()) return;
-        String remembered = prefs.getString("bt_name", "");
-        String address = prefs.getString("bt_address", "");
-        int type = prefs.getInt("bt_type", 0);
-        List<AudioDeviceInfo> outputs = bluetoothOutputs();
-        if (remembered.isEmpty()) return;
-        // Do not select an unrelated output when the remembered device disconnects.
-        // Prefer a stable address; only use a unique name when no address is available.
-        for (AudioDeviceInfo d : outputs) {
-            if (type != 0 && type != d.getType()) continue;
-            String actual = BluetoothRoute.address(d);
-            if (RouteIdentity.known(address) && RouteIdentity.known(actual) && address.equalsIgnoreCase(actual)) {
-                selected = d; return;
-            }
-        }
-        // Keep the explicitly selected current audio port when addresses are unavailable.
-        if (previous != null) for (AudioDeviceInfo d : outputs) {
-            if (d.getId() == previous.getId() &&
-                    RouteIdentity.verified(previous.getType(), previous.getId(), BluetoothRoute.address(previous),
-                            d.getType(), d.getId(), BluetoothRoute.address(d)) &&
-                    RouteIdentity.matches(type,address,remembered,d.getType(),BluetoothRoute.address(d),deviceName(d))) {
-                selected = d; return;
-            }
-        }
-        AudioDeviceInfo match = null;
-        for (AudioDeviceInfo d : outputs) {
-            if (!RouteIdentity.matches(type,address,remembered,d.getType(),BluetoothRoute.address(d),deviceName(d))) continue;
-            if (match != null) return; // Ambiguous same-name hardware: require explicit selection.
-            match = d;
-        }
-        if (match != null) {
-            selected = match;
-            if (!RouteIdentity.known(address)) rememberBluetooth(match);
-        }
+        String name = prefs.getString("bt_name", ""), address = prefs.getString("bt_address", "");
+        if (name.isEmpty() && address.isEmpty()) { selected = null; return; }
+        selected = BluetoothDevices.resolve(choices(), name, address);
+        // Persist a stable address discovered for a previously saved name.
+        if (selected != null && !RouteIdentity.known(address) && RouteIdentity.known(selected.address))
+            rememberBluetooth(selected);
     }
+
     private void updateStatus() {
-        if (targetLabel == null) return;
-        String remembered = prefs.getString("bt_name", "");
-        String target = selected != null ? "Bluetooth · " + deviceName(selected) :
-                !remembered.isEmpty() ? "Bağlantı bekleniyor · " + remembered : "";
+        if (targetLabel == null || prefs == null) return;
+        String name = prefs.getString("bt_name", "");
+        String target = selected != null ?
+                (selected.route != null ? "Bluetooth · " : "Eşleşti · ") + selected.name +
+                        (selected.route == null ? " (Medya bekleniyor)" : "") :
+                !name.isEmpty() ? "Bağlantı bekleniyor · " + name : "";
         targetLabel.setText(target);
         targetLabel.setVisibility(target.isEmpty() ? View.GONE : View.VISIBLE);
-        status.setText(holding ? (transmitting ? "Canlı yayın" : "Ses bağlantısı hazırlanıyor…") : "Konuşmak için basılı tut");
+        status.setText(holding ? (transmitting ? "Canlı yayın" :
+                selected == null || selected.route == null ? "Bluetooth medya bağlantısı bekleniyor…" :
+                        "Ses bağlantısı hazırlanıyor…") : "Konuşmak için basılı tut");
     }
     private void toast(String text) {
         Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+    }
+    private void openBluetoothSettings() {
+        startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
     }
 
     private void chooseBluetooth() {
@@ -210,31 +208,127 @@ public final class MainActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, ASK_BT_SELECT);
             return;
         }
-        List<AudioDeviceInfo> outputs = bluetoothOutputs();
-        if (outputs.isEmpty()) {
+        List<BluetoothDevices.Choice> list = choices();
+        if (list.isEmpty()) {
             new AlertDialog.Builder(this).setTitle("Bluetooth Hoparlör / Kulaklık")
-              .setMessage("Bağlı Bluetooth medya cihazı bulunamadı. Bluetooth ayarlarından cihazı eşleştirin ve Medya sesi bağlantısını açın.")
-              .setPositiveButton("Bluetooth ayarları", (d,w) -> startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)))
+              .setMessage(devices.enabled() ? "Eşleşmiş Bluetooth cihazı bulunamadı." : "Bluetooth kapalı.")
+              .setPositiveButton("Bluetooth ayarları", (d,w) -> openBluetoothSettings())
               .setNegativeButton("Kapat", null).show();
             return;
         }
-        String[] names = new String[outputs.size()];
-        for (int i=0;i<names.length;i++) names[i]=deviceName(outputs.get(i));
+        String[] names = new String[list.size()];
+        for (int i=0;i<names.length;i++) {
+            BluetoothDevices.Choice c = list.get(i);
+            names[i] = c.name + (c.route != null ? " · Medya bağlı" : " · Eşleşti, medya kapalı");
+        }
         new AlertDialog.Builder(this).setTitle("Bluetooth Hoparlör / Kulaklık")
             .setItems(names, (d,w) -> {
-                rememberBluetooth(outputs.get(w));
+                rememberBluetooth(list.get(w));
                 refreshBluetooth();
-                if (selected == null) toast("Cihaz kaydedildi; medya bağlantısı bekleniyor");
-            }).setNeutralButton("Bluetooth ayarları", (d,w) -> startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)))
+                if (selected != null && selected.route == null) showReconnect(selected);
+            }).setNeutralButton("Bluetooth ayarları", (d,w) -> openBluetoothSettings())
             .setNegativeButton("Kapat", null).show();
     }
-    private final Runnable beginAudio = () -> {
-        if (!holding) return;
-        if (selected == null) {
-            releasePress(); toast("Bluetooth medya bağlantısı bekleniyor"); return;
+
+    private void showReconnect(BluetoothDevices.Choice choice) {
+        if (choice.bonded == null) { toast("Kayıtlı cihazın medya bağlantısı bekleniyor"); return; }
+        if (BluetoothConnect.associated(this, choice.address)) {
+            requestReconnect(choice, true);
+            return;
         }
-        if (!engine.start(selected, pressId)) {
-            releasePress(); toast("Ses çıkışı hazırlanıyor, tekrar basın");
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this)
+            .setTitle(choice.name)
+            .setNegativeButton("Kapat", null);
+        if (BluetoothConnect.supported(this)) {
+            dialog.setMessage("Cihaz zaten eşleşmiş; medya sesi bağlı değil. Otomatik yeniden bağlanma için Cep Mikrofon'a bir defa cihaz erişimi verin.")
+                .setPositiveButton("Bağlantı izni", (d,w) -> associate(choice))
+                .setNeutralButton("Bluetooth ayarları", (d,w) -> openBluetoothSettings());
+        } else {
+            dialog.setMessage("Cihaz zaten eşleşmiş. Bluetooth ayarlarından mevcut cihazın Medya sesi bağlantısını açın; tekrar eşleştirme gerekmez.")
+                .setPositiveButton("Bluetooth ayarları", (d,w) -> openBluetoothSettings());
+        }
+        dialog.show();
+    }
+
+    private void requestReconnect(BluetoothDevices.Choice choice, boolean explicit) {
+        if (choice == null || choice.bonded == null || choice.route != null ||
+                !BluetoothConnect.associated(this, choice.address)) return;
+        long now = SystemClock.elapsedRealtime();
+        if (lastConnectRequest != 0 && now - lastConnectRequest < 3500) return;
+        lastConnectRequest = now;
+        if (explicit) toast("Kayıtlı cihaza medya bağlantısı isteniyor");
+        new Thread(() -> {
+            boolean accepted = BluetoothConnect.request(this,choice.bonded);
+            runOnUiThread(() -> {
+                if (destroyed) return;
+                refreshBluetooth();
+                if (explicit && !accepted && (selected == null || selected.route == null))
+                    toast("Medya bağlantısı açılamadı. Bluetooth ayarlarını kontrol edin.");
+            });
+        }, "CepMikrofon-Reconnect").start();
+    }
+
+    private void associate(BluetoothDevices.Choice choice) {
+        if (Build.VERSION.SDK_INT < 37 || !BluetoothConnect.supported(this) ||
+                choice.bonded == null || !RouteIdentity.known(choice.address)) return;
+        CompanionDeviceManager manager = getSystemService(CompanionDeviceManager.class);
+        if (manager == null) { openBluetoothSettings(); return; }
+        if (!pendingAssociation.isEmpty()) return;
+        String address = choice.address;
+        pendingAssociation = address;
+        AssociationRequest request = new AssociationRequest.Builder()
+                .addDeviceFilter(new BluetoothDeviceFilter.Builder().setAddress(address).build())
+                .setSingleDevice(true).build();
+        try {
+            manager.associate(request, new CompanionDeviceManager.Callback() {
+                @Override public void onAssociationPending(IntentSender sender) {
+                    if (destroyed || !address.equals(pendingAssociation)) return;
+                    try { startIntentSenderForResult(sender,ASK_ASSOC,null,0,0,0); }
+                    catch (IntentSender.SendIntentException failed) {
+                        pendingAssociation = ""; toast("Bağlantı izni açılamadı");
+                    }
+                }
+                @Override public void onAssociationCreated(AssociationInfo info) {
+                    if (destroyed || !address.equals(pendingAssociation)) return;
+                    pendingAssociation = "";
+                    refreshBluetooth();
+                    if (selected != null && RouteIdentity.sameAddress(address,selected.address))
+                        requestReconnect(selected,true);
+                }
+                @Override public void onFailure(CharSequence error) {
+                    if (destroyed || !address.equals(pendingAssociation)) return;
+                    pendingAssociation = "";
+                    toast("Cihaz kayıtlı; bağlantı izni verilmedi");
+                }
+            }, handler);
+        } catch (RuntimeException denied) {
+            pendingAssociation = "";
+            toast("Bağlantı izni açılamadı. Bluetooth ayarlarını kullanın.");
+        }
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode,resultCode,data);
+        if (requestCode == ASK_ASSOC) {
+            if (resultCode != RESULT_OK) pendingAssociation = "";
+            else if (!pendingAssociation.isEmpty() && BluetoothConnect.associated(this,pendingAssociation)) {
+                String address = pendingAssociation;
+                pendingAssociation = "";
+                refreshBluetooth();
+                if (selected != null && RouteIdentity.sameAddress(address,selected.address))
+                    requestReconnect(selected,true);
+            }
+        }
+    }
+
+    private final Runnable beginAudio = new Runnable() {
+        @Override public void run() {
+            if (!holding || destroyed) return;
+            restoreBluetooth(); updateStatus();
+            if (selected != null && selected.route != null && engine.start(selected.route,pressId)) return;
+            if (SystemClock.elapsedRealtime() < waitUntil) { handler.postDelayed(this,150); return; }
+            releasePress();
+            toast("Cihaz kayıtlı; medya sesi bağlı değil veya ses yolu açılamadı.");
         }
     };
     private void press() {
@@ -243,29 +337,29 @@ public final class MainActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, ASK_MIC); return;
         }
         if (!bluetoothPermission()) {
-            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, ASK_BT);
-            return;
+            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, ASK_BT); return;
         }
-        restoreBluetooth();
-        if (selected == null && prefs.getString("bt_name", "").isEmpty()) {
-            List<AudioDeviceInfo> outputs = bluetoothOutputs();
-            if (outputs.size() == 1) rememberBluetooth(outputs.get(0));
+        refreshBluetooth();
+        if (prefs.getString("bt_name", "").isEmpty()) {
+            List<BluetoothDevices.Choice> list = choices();
+            BluetoothDevices.Choice only = null;
+            int ready = 0;
+            for (BluetoothDevices.Choice c : list) if (c.route != null) { only = c; ready++; }
+            if (ready == 1) rememberBluetooth(only);
+            else if (ready == 0 && list.size() == 1) rememberBluetooth(list.get(0));
         }
-        updateStatus();
-        if (selected == null) {
-            toast(prefs.getString("bt_name", "").isEmpty() ?
-                    "Cihaz Seç / Bağlantı bölümünden Bluetooth cihazını seçin." :
-                    "Kayıtlı cihaz bekleniyor. Bluetooth medya bağlantısını kontrol edin.");
-            return;
+        if (prefs.getString("bt_name", "").isEmpty()) {
+            toast("Cihaz Seç / Bağlantı bölümünden kayıtlı Bluetooth cihazını seçin."); return;
         }
         holding = true; transmitting = false; pressId++;
+        waitUntil = SystemClock.elapsedRealtime() + 5000;
         mic.active = false; mic.invalidate(); updateStatus();
+        requestReconnect(selected,false);
         Vibrator vibrator = getSystemService(Vibrator.class);
-        if (vibrator != null && vibrator.hasVibrator()) {
-            vibrator.vibrate(VibrationEffect.createOneShot(12, VibrationEffect.DEFAULT_AMPLITUDE));
-        }
-        // Haptic pulse completes before we read mic input; never vibrate during PCM transmission.
-        handler.postDelayed(beginAudio, 75);
+        if (vibrator != null && vibrator.hasVibrator())
+            vibrator.vibrate(VibrationEffect.createOneShot(12,VibrationEffect.DEFAULT_AMPLITUDE));
+        // Haptic pulse completes before audio capture.
+        handler.postDelayed(beginAudio,75);
     }
     private void releasePress() {
         holding = false; transmitting = false; handler.removeCallbacks(beginAudio);
@@ -295,8 +389,11 @@ public final class MainActivity extends Activity {
         if (!hasFocus && holding) releasePress();
     }
     @Override protected void onDestroy() {
+        destroyed = true;
         releasePress();
+        if (receiverRegistered) unregisterReceiver(btWatcher);
         audio.unregisterAudioDeviceCallback(routeWatcher);
+        if (devices != null) devices.close();
         super.onDestroy();
     }
 

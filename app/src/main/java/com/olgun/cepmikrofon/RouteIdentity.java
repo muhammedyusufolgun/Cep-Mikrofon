@@ -1,28 +1,33 @@
 package com.olgun.cepmikrofon;
 
-/** Android audio port IDs are transient; an available hardware address is preferred. */
+/** Persist physical identity, verify the current audio port before every speech frame. */
 final class RouteIdentity {
     private RouteIdentity() {}
 
-    static boolean matches(int expectedType, String expectedAddress, String expectedName,
-                           int actualType, String actualAddress, String actualName) {
-        if (expectedType != 0 && expectedType != actualType) return false;
-        if (known(expectedAddress) && known(actualAddress))
-            return expectedAddress.equalsIgnoreCase(actualAddress);
-        return expectedName != null && !expectedName.isEmpty() && expectedName.equals(actualName);
+    static boolean sameAddress(String a, String b) {
+        return known(a) && known(b) && a.equalsIgnoreCase(b);
+    }
+    static boolean nameFallback(String expectedName, String expectedAddress, String actualName, String actualAddress) {
+        return !(known(expectedAddress) && known(actualAddress)) &&
+                expectedName != null && !expectedName.isEmpty() && expectedName.equalsIgnoreCase(actualName);
     }
 
-    // Names are suitable for reconnect discovery, not for verifying actual playback.
+    static boolean matches(int expectedType, String expectedAddress, String expectedName,
+                           int actualType, String actualAddress, String actualName) {
+        if (sameAddress(expectedAddress,actualAddress)) return true;
+        if (expectedType != 0 && expectedType != actualType) return false;
+        return nameFallback(expectedName,expectedAddress,actualName,actualAddress);
+    }
+
     static boolean verified(int expectedType, int expectedId, String expectedAddress,
                             int actualType, int actualId, String actualAddress) {
-        if (expectedType != actualType) return false;
         if (known(expectedAddress) && known(actualAddress))
-            return expectedAddress.equalsIgnoreCase(actualAddress);
-        return expectedId == actualId;
+            return sameAddress(expectedAddress,actualAddress);
+        return expectedType == actualType && expectedId == actualId;
     }
 
     static boolean known(String address) {
-        return address != null && !address.trim().isEmpty()
+        return address != null && address.matches("(?i)[0-9a-f]{2}(:[0-9a-f]{2}){5}")
                 && !"00:00:00:00:00:00".equals(address) && !"02:00:00:00:00:00".equals(address);
     }
 }
